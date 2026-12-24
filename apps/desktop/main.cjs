@@ -1,43 +1,24 @@
 const path = require('node:path')
-const fs = require('node:fs/promises')
+const { randomUUID } = require('node:crypto')
+const { pathToFileURL } = require('node:url')
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
 
-function projectSlug(name) {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '') || 'new-project'
-}
+const { createProjectAtParent } = require('./filesystem.cjs')
+const { assertTrustedIpcSender } = require('./ipc-security.cjs')
+const {
+  isDuplicateProjectRoot,
+  scanProject,
+} = require('./project-importer.cjs')
 
-function validateProjectFiles(files) {
-  if (!Array.isArray(files)) throw new Error('Project files are missing.')
+let workspaceStore
+let mainWindow
+let allowedRendererUrl
 
-  return files.map((file) => {
-    if (
-      typeof file.path !== 'string' ||
-      typeof file.content !== 'string' ||
-      path.isAbsolute(file.path) ||
-      file.path.split(/[\\/]/).includes('..')
-    ) {
-      throw new Error('A project file path is invalid.')
-    }
-    return file
+async function createProject(event, project) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
   })
-}
-
-async function writeProjectFiles(rootPath, files) {
-  for (const file of validateProjectFiles(files)) {
-    const filePath = path.join(rootPath, file.path)
-    await fs.mkdir(path.dirname(filePath), { recursive: true })
-    await fs.writeFile(filePath, file.content, 'utf8')
-  }
-}
-
-async function createProject(_event, project) {
-  if (!project || typeof project.name !== 'string') {
-    throw new Error('Project details are missing.')
-  }
 
   const selection = await dialog.showOpenDialog({
     properties: ['openDirectory', 'createDirectory'],
@@ -47,18 +28,74 @@ async function createProject(_event, project) {
     return { canceled: true }
   }
 
-  const rootPath = path.join(selection.filePaths[0], projectSlug(project.name))
-  try {
-    await fs.mkdir(rootPath)
-  } catch (error) {
-    if (error.code === 'EEXIST') {
-      throw new Error('A project folder with that name already exists.')
-    }
-    throw error
+  const rootPath = await createProjectAtParent(
+    selection.filePaths[0],
+    project,
+  )
+  return { canceled: false, rootPath }
+}
+
+async function importProject(event) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+
+  const selection = await dialog.showOpenDialog({
+    properties: ['openDirectory'],
+    title: 'Choose an existing project folder',
+  })
+  if (selection.canceled || !selection.filePaths[0]) {
+    return { canceled: true }
   }
 
-  await writeProjectFiles(rootPath, project.files)
-  return { canceled: false, rootPath }
+  const scanned = await scanProject(selection.filePaths[0])
+  const existingProjects = await workspaceStore.projects.list()
+  if (isDuplicateProjectRoot(existingProjects, scanned.rootPath)) {
+    throw new Error('This project folder has already been imported.')
+  }
+
+  const now = new Date().toISOString()
+  const project = {
+    id: randomUUID(),
+    name: scanned.name,
+    description: `Imported folder containing ${scanned.fileCount} files.${
+      scanned.truncated ? ' The scan was truncated.' : ''
+    }`,
+    projectType: scanned.projectTypeKey,
+    framework: scanned.frameworkKey,
+    status: 'planning',
+    rootPath: scanned.rootPath,
+    importedAt: scanned.importedAt,
+    gitStatus: scanned.gitStatus,
+    languages: scanned.languages,
+    manifestInfo: scanned.manifestInfo,
+    directoryTree: scanned.directoryTree,
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  await workspaceStore.projects.create(project)
+
+  return {
+    canceled: false,
+    project: {
+      id: project.id,
+      name: scanned.name,
+      description: project.description,
+      framework: scanned.framework,
+      projectType: scanned.projectType,
+      frameworkKey: scanned.frameworkKey,
+      projectTypeKey: scanned.projectTypeKey,
+      languages: scanned.languages,
+      fileCount: scanned.fileCount,
+      truncated: scanned.truncated,
+      warnings: scanned.warnings,
+      rootPath: scanned.rootPath,
+      gitStatus: scanned.gitStatus,
+      manifestInfo: scanned.manifestInfo,
+    },
+  }
 }
 
 function webEntry() {
@@ -70,7 +107,12 @@ function webEntry() {
 }
 
 function createWindow() {
-  const window = new BrowserWindow({
+  const startUrl = process.env.ELECTRON_START_URL
+  allowedRendererUrl = startUrl
+    ? new URL(startUrl).href
+    : pathToFileURL(webEntry()).href
+
+  mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 360,
@@ -85,30 +127,72 @@ function createWindow() {
     },
   })
 
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) {
-      shell.openExternal(url)
+      shell.openExternal(url).catch((error) => {
+        console.error('Unable to open external URL', error)
+      })
     }
     return { action: 'deny' }
   })
 
-  const startUrl = process.env.ELECTRON_START_URL
+  mainWindow.webContents.session.setPermissionRequestHandler(
+    (_webContents, _permission, callback) => callback(false),
+  )
+
+  const rejectExternalNavigation = (event, url) => {
+    if (url !== allowedRendererUrl) event.preventDefault()
+  }
+  mainWindow.webContents.on('will-navigate', rejectExternalNavigation)
+  mainWindow.webContents.on('will-redirect', rejectExternalNavigation)
+
   if (startUrl) {
-    window.loadURL(startUrl)
+    mainWindow.loadURL(startUrl)
   } else {
-    window.loadFile(webEntry())
+    mainWindow.loadFile(webEntry())
   }
 }
 
 app.setAppUserModelId('com.universalai.workspace')
 
-app.whenReady().then(() => {
-  ipcMain.handle('workspace:create-project', createProject)
-  createWindow()
+app.whenReady().then(async () => {
+  try {
+    const { openDesktopWorkspaceStore } = await import('@universal-ai/storage')
+    workspaceStore = openDesktopWorkspaceStore(app.getPath('userData'))
+  } catch (error) {
+    console.error('Unable to initialize the workspace database', error)
+    dialog.showErrorBox(
+      'Universal AI Workspace',
+      'The local workspace database could not be opened. The application will now close.',
+    )
+    app.quit()
+    return
+  }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
+  try {
+    ipcMain.handle('workspace:create-project', createProject)
+    ipcMain.handle('workspace:import-project', importProject)
+    createWindow()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  } catch (error) {
+    console.error('Unable to start the desktop application', error)
+    dialog.showErrorBox(
+      'Universal AI Workspace',
+      'The desktop application could not be started. The application will now close.',
+    )
+    app.quit()
+  }
+})
+
+app.on('before-quit', () => {
+  try {
+    workspaceStore?.close()
+  } catch (error) {
+    console.error('Unable to close the workspace database', error)
+  }
 })
 
 app.on('window-all-closed', () => {

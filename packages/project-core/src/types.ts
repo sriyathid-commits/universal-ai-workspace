@@ -6,11 +6,13 @@ export type ProjectType =
   | 'desktop'
   | 'full-stack'
   | 'ai'
+  | 'unknown'
 
 export type ProjectFramework =
   | 'react-typescript'
   | 'python-fastapi'
   | 'node-express'
+  | 'unknown'
 
 export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'blocked'
 
@@ -39,6 +41,17 @@ export type MemoryEntryType =
 
 export type ProviderName = 'openai' | 'claude' | 'gemini' | 'local'
 
+export interface ProjectManifestInfo {
+  names: string[]
+  packageName?: string
+  packageVersion?: string
+  dependencyCount?: number
+  scriptNames?: string[]
+  pythonRequires?: string
+  rustPackageName?: string
+  goModule?: string
+}
+
 export interface Project {
   id: string
   name: string
@@ -47,6 +60,11 @@ export interface Project {
   framework: ProjectFramework
   status: ProjectStatus
   rootPath?: string
+  importedAt?: string
+  gitStatus?: 'repository-directory' | 'repository-file' | 'not-repository'
+  languages?: string[]
+  manifestInfo?: ProjectManifestInfo
+  directoryTree?: string[]
   createdAt: string
   updatedAt: string
 }

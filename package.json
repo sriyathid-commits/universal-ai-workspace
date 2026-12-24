@@ -4,12 +4,13 @@
   "workspaces": [
     "apps/web",
     "apps/desktop",
-    "packages/project-core"
+    "packages/project-core",
+    "packages/storage"
   ],
   "scripts": {
-    "test": "npm run test --workspace=@universal-ai/project-core",
-    "lint": "npm run lint --workspace=web && npm run lint --workspace=@universal-ai/project-core",
-    "typecheck": "npm run typecheck --workspace=web && npm run typecheck --workspace=@universal-ai/project-core",
+    "test": "npm run test --workspace=@universal-ai/project-core && npm run test --workspace=@universal-ai/storage && npm run test --workspace=desktop",
+    "lint": "npm run lint --workspace=web && npm run lint --workspace=@universal-ai/project-core && npm run lint --workspace=@universal-ai/storage && npm run lint --workspace=desktop",
+    "typecheck": "npm run typecheck --workspace=web && npm run typecheck --workspace=@universal-ai/project-core && npm run typecheck --workspace=@universal-ai/storage",
     "web:dev": "npm run dev --workspace=web",
     "web:build": "npm run build --workspace=web",
     "desktop:dev": "npm run dev --workspace=desktop",

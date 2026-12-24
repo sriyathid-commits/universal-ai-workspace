@@ -14,6 +14,23 @@ type Project = {
   updatedAt: string
   tasks: string[]
   rootPath?: string
+  languages?: string[]
+  fileCount?: number
+}
+
+type ImportedProject = {
+  id: string
+  name: string
+  description: string
+  framework: string
+  projectType: string
+  frameworkKey: string
+  projectTypeKey: string
+  languages: string[]
+  fileCount: number
+  truncated: boolean
+  warnings: string[]
+  rootPath: string
 }
 
 type WorkspaceApi = {
@@ -21,6 +38,10 @@ type WorkspaceApi = {
     name: string
     files: ProjectFile[]
   }) => Promise<{ canceled: boolean; rootPath?: string }>
+  importProject: () => Promise<{
+    canceled: boolean
+    project?: ImportedProject
+  }>
 }
 
 type BrowserDirectoryHandle = {
@@ -98,6 +119,7 @@ function App() {
     useState<BeforeInstallPromptEvent | null>(null)
   const [showCreate, setShowCreate] = useState(false)
   const [creatingProject, setCreatingProject] = useState(false)
+  const [importingProject, setImportingProject] = useState(false)
   const [projectName, setProjectName] = useState('')
   const [description, setDescription] = useState('')
   const [framework, setFramework] = useState('React + TypeScript')
@@ -234,7 +256,7 @@ function App() {
     }
   }
 
-  const importFolder = (files: FileList | null) => {
+  const importBrowserFolder = (files: FileList | null) => {
     if (!files?.length) return
 
     const firstPath = files[0].webkitRelativePath
@@ -258,6 +280,57 @@ function App() {
     setProjects((current) => [project, ...current])
     setSelectedProjectId(project.id)
     setAppError('')
+  }
+
+  const importExistingProject = async () => {
+    if (!window.workspaceApi) {
+      folderInputRef.current?.click()
+      return
+    }
+
+    setImportingProject(true)
+    setAppError('')
+
+    try {
+      const result = await window.workspaceApi.importProject()
+      if (result.canceled || !result.project) return
+
+      const imported = result.project
+      const warningText =
+        imported.warnings.length > 0
+          ? ` Warning: ${imported.warnings.join(' ')}`
+          : ''
+      const project: Project = {
+        id: imported.id,
+        name: imported.name,
+        description: `${imported.description}${warningText}`,
+        framework: imported.framework,
+        projectType: 'Existing project',
+        status: 'Planning',
+        updatedAt: 'Just now',
+        tasks: [
+          'Inspect repository structure',
+          'Detect framework and dependencies',
+          'Recover technical decisions',
+          'Create a continuation plan',
+        ],
+        rootPath: imported.rootPath,
+        languages: imported.languages,
+        fileCount: imported.fileCount,
+      }
+
+      setProjects((current) => [project, ...current])
+      setSelectedProjectId(project.id)
+    } catch (error) {
+      console.error('Unable to import project', error)
+      setAppError(
+        error instanceof Error
+          ? error.message
+          : 'The project folder could not be imported.',
+      )
+    } finally {
+      setImportingProject(false)
+    }
   }
 
   const installApp = async () => {
@@ -357,16 +430,17 @@ function App() {
             </div>
             <button
               className="text-button"
-              onClick={() => folderInputRef.current?.click()}
+              onClick={importExistingProject}
+              disabled={importingProject}
             >
-              Import existing folder
+              {importingProject ? 'Importing…' : 'Import existing folder'}
             </button>
             <input
               ref={folderInputRef}
               className="hidden-input"
               type="file"
               multiple
-              onChange={(event) => importFolder(event.target.files)}
+              onChange={(event) => importBrowserFolder(event.target.files)}
             />
           </div>
 

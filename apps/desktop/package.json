@@ -6,12 +6,19 @@
   "author": "Universal AI Workspace",
   "main": "main.cjs",
   "scripts": {
-    "dev": "npm run build --workspace=web && electron .",
-    "build": "npm run build --workspace=web && electron-builder --win nsis"
+    "storage:build": "npm run build --workspace=@universal-ai/storage",
+    "test": "node --test test/*.test.cjs",
+    "lint": "oxlint main.cjs preload.cjs filesystem.cjs ipc-security.cjs project-importer.cjs test",
+    "dev": "npm run storage:build && npm run build --workspace=web && electron .",
+    "build": "npm run storage:build && npm run build --workspace=web && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@universal-ai/storage": "0.1.0"
   },
   "devDependencies": {
     "electron": "39.8.10",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.0.12",
+    "oxlint": "^1.98.0"
   },
   "build": {
     "appId": "com.universalai.workspace",
@@ -22,7 +29,11 @@
     "files": [
       "main.cjs",
       "preload.cjs",
-      "package.json"
+      "filesystem.cjs",
+      "ipc-security.cjs",
+      "project-importer.cjs",
+      "package.json",
+      "node_modules/@universal-ai/storage/**"
     ],
     "extraResources": [
       {
