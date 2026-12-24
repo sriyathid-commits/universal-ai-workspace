@@ -328,6 +328,140 @@ main {
   background: #0e1420;
 }
 
+.editor-panel {
+  margin-top: 42px;
+  padding: 28px;
+  border: 1px solid #1d2636;
+  border-radius: 18px;
+  background: #0e1420;
+}
+
+.editor-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.editor-heading h2 {
+  margin: 6px 0 0;
+  font-size: 26px;
+  letter-spacing: -0.035em;
+}
+
+.unsaved-label {
+  padding: 6px 9px;
+  border: 1px solid #765b32;
+  border-radius: 999px;
+  color: #e4bd78;
+  font-size: 11px;
+}
+
+.editor-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 430px;
+  overflow: hidden;
+  border: 1px solid #263145;
+  border-radius: 14px;
+  background: #090d14;
+}
+
+.file-explorer {
+  overflow: auto;
+  padding: 10px 8px;
+  border-right: 1px solid #263145;
+  background: #0b1019;
+}
+
+.file-tree-directory,
+.file-tree-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 32px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #9ba8bd;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.file-tree-directory {
+  color: #c4cddd;
+}
+
+.file-tree-file {
+  cursor: pointer;
+}
+
+.file-tree-file:hover,
+.file-tree-file.selected {
+  background: #182130;
+  color: #eef2ff;
+}
+
+.editor-message {
+  margin: 12px;
+  color: #75819a;
+  font-size: 13px;
+}
+
+.code-editor {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+}
+
+.code-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 50px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #263145;
+  background: #0d131e;
+}
+
+.code-editor-toolbar strong {
+  overflow: hidden;
+  color: #bac5d7;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-editor textarea {
+  width: 100%;
+  min-height: 380px;
+  padding: 18px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: #080b12;
+  color: #d8e0ef;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 14px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.code-editor textarea:disabled {
+  color: #657087;
+}
+
+.secondary-button:disabled,
+.primary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .workspace-summary p:not(.eyebrow) {
   max-width: 640px;
   color: #8995ab;
@@ -505,6 +639,16 @@ main {
   .project-grid,
   .workspace-panel {
     grid-template-columns: 1fr;
+  }
+
+  .editor-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .file-explorer {
+    max-height: 240px;
+    border-right: 0;
+    border-bottom: 1px solid #263145;
   }
 }
 

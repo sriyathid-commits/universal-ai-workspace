@@ -10,13 +10,17 @@ const { contextBridge, ipcRenderer } = require('electron')
 /**
  * @typedef {{
  *   name: string,
- *   files: ProjectFile[]
+ *   description: string,
+ *   files: ProjectFile[],
+ *   projectType?: string,
+ *   framework?: string
  * }} CreateProjectRequest
  */
 
 /**
  * @typedef {{
  *   canceled: boolean,
+ *   projectId?: string,
  *   rootPath?: string
  * }} CreateProjectResult
  */
@@ -52,6 +56,29 @@ const { contextBridge, ipcRenderer } = require('electron')
  * }} ImportProjectResult
  */
 
+/**
+ * @typedef {{
+ *   path: string,
+ *   type: 'file' | 'directory'
+ * }} ProjectFileEntry
+ */
+
+/**
+ * @typedef {{
+ *   entries: ProjectFileEntry[],
+ *   truncated: boolean,
+ *   warnings: string[]
+ * }} ProjectFileListResult
+ */
+
+/**
+ * @typedef {{
+ *   path: string,
+ *   content: string,
+ *   size: number
+ * }} ProjectFileReadResult
+ */
+
 const workspaceApi = Object.freeze({
   /**
    * @param {CreateProjectRequest} project
@@ -63,6 +90,24 @@ const workspaceApi = Object.freeze({
    * @returns {Promise<ImportProjectResult>}
    */
   importProject: () => ipcRenderer.invoke('workspace:import-project'),
+  /**
+   * @param {string} projectId
+   * @returns {Promise<ProjectFileListResult>}
+   */
+  listProjectFiles: (projectId) =>
+    ipcRenderer.invoke('workspace:list-project-files', projectId),
+  /**
+   * @param {{ projectId: string, relativePath: string }} request
+   * @returns {Promise<ProjectFileReadResult>}
+   */
+  readProjectFile: (request) =>
+    ipcRenderer.invoke('workspace:read-project-file', request),
+  /**
+   * @param {{ projectId: string, relativePath: string, content: string }} request
+   * @returns {Promise<{ path: string, size: number }>}
+   */
+  writeProjectFile: (request) =>
+    ipcRenderer.invoke('workspace:write-project-file', request),
 })
 
 contextBridge.exposeInMainWorld('workspaceApi', workspaceApi)

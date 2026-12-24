@@ -33,15 +33,48 @@ type ImportedProject = {
   rootPath: string
 }
 
+type ProjectFileEntry = {
+  path: string
+  type: 'file' | 'directory'
+}
+
+type FileTreeNode = {
+  name: string
+  path: string
+  type: 'file' | 'directory'
+  children: FileTreeNode[]
+}
+
 type WorkspaceApi = {
   createProject: (project: {
     name: string
+    description: string
     files: ProjectFile[]
-  }) => Promise<{ canceled: boolean; rootPath?: string }>
+    projectType?: string
+    framework?: string
+  }) => Promise<{
+    canceled: boolean
+    projectId?: string
+    rootPath?: string
+  }>
   importProject: () => Promise<{
     canceled: boolean
     project?: ImportedProject
   }>
+  listProjectFiles: (projectId: string) => Promise<{
+    entries: ProjectFileEntry[]
+    truncated: boolean
+    warnings: string[]
+  }>
+  readProjectFile: (request: {
+    projectId: string
+    relativePath: string
+  }) => Promise<{ path: string; content: string; size: number }>
+  writeProjectFile: (request: {
+    projectId: string
+    relativePath: string
+    content: string
+  }) => Promise<{ path: string; size: number }>
 }
 
 type BrowserDirectoryHandle = {
@@ -88,6 +121,97 @@ const starterProjects: Project[] = [
   },
 ]
 
+function buildFileTree(entries: ProjectFileEntry[]): FileTreeNode[] {
+  const root: FileTreeNode[] = []
+
+  for (const entry of entries) {
+    const segments = entry.path.split('/')
+    let nodes = root
+    let currentPath = ''
+
+    segments.forEach((segment, index) => {
+      currentPath = currentPath ? `${currentPath}/${segment}` : segment
+      const isLeaf = index === segments.length - 1
+      let node = nodes.find((candidate) => candidate.name === segment)
+
+      if (!node) {
+        node = {
+          name: segment,
+          path: currentPath,
+          type: isLeaf ? entry.type : 'directory',
+          children: [],
+        }
+        nodes.push(node)
+      }
+
+      nodes = node.children
+    })
+  }
+
+  const sortNodes = (nodes: FileTreeNode[]): FileTreeNode[] =>
+    nodes
+      .sort((left, right) => {
+        if (left.type !== right.type) {
+          return left.type === 'directory' ? -1 : 1
+        }
+        return left.name.localeCompare(right.name)
+      })
+      .map((node) => ({
+        ...node,
+        children: sortNodes(node.children),
+      }))
+
+  return sortNodes(root)
+}
+
+function FileExplorer({
+  nodes,
+  selectedPath,
+  onOpen,
+  depth = 0,
+}: {
+  nodes: FileTreeNode[]
+  selectedPath: string
+  onOpen: (path: string) => void
+  depth?: number
+}) {
+  return (
+    <div>
+      {nodes.map((node) => (
+        <div key={node.path}>
+          {node.type === 'directory' ? (
+            <div
+              className="file-tree-directory"
+              style={{ paddingLeft: `${depth * 16}px` }}
+            >
+              <span aria-hidden="true">▾</span>
+              {node.name}
+            </div>
+          ) : (
+            <button
+              className={`file-tree-file ${
+                selectedPath === node.path ? 'selected' : ''
+              }`}
+              style={{ paddingLeft: `${depth * 16}px` }}
+              onClick={() => onOpen(node.path)}
+            >
+              {node.name}
+            </button>
+          )}
+          {node.children.length > 0 && (
+            <FileExplorer
+              nodes={node.children}
+              selectedPath={selectedPath}
+              onOpen={onOpen}
+              depth={depth + 1}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function restoreProjects(): { projects: Project[]; error: string } {
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY)
@@ -120,6 +244,14 @@ function App() {
   const [showCreate, setShowCreate] = useState(false)
   const [creatingProject, setCreatingProject] = useState(false)
   const [importingProject, setImportingProject] = useState(false)
+  const [projectFiles, setProjectFiles] = useState<ProjectFileEntry[]>([])
+  const [selectedFilePath, setSelectedFilePath] = useState('')
+  const [fileContent, setFileContent] = useState('')
+  const [savedFileContent, setSavedFileContent] = useState('')
+  const [loadingProjectFiles, setLoadingProjectFiles] = useState(false)
+  const [loadingFile, setLoadingFile] = useState(false)
+  const [savingFile, setSavingFile] = useState(false)
+  const [editorError, setEditorError] = useState('')
   const [projectName, setProjectName] = useState('')
   const [description, setDescription] = useState('')
   const [framework, setFramework] = useState('React + TypeScript')
@@ -128,6 +260,9 @@ function App() {
 
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? projects[0]
+
+  const fileTree = buildFileTree(projectFiles)
+  const fileIsDirty = fileContent !== savedFileContent
 
   useEffect(() => {
     folderInputRef.current?.setAttribute('webkitdirectory', '')
@@ -143,6 +278,60 @@ function App() {
       )
     }
   }, [projects])
+
+  useEffect(() => {
+    let cancelled = false
+
+    if (
+      !selectedProject?.rootPath ||
+      !window.workspaceApi
+    ) {
+      queueMicrotask(() => {
+        setProjectFiles([])
+        setSelectedFilePath('')
+        setFileContent('')
+        setSavedFileContent('')
+        setEditorError('')
+      })
+      return
+    }
+
+    queueMicrotask(() => {
+      setLoadingProjectFiles(true)
+      setEditorError('')
+    })
+    window.workspaceApi
+      .listProjectFiles(selectedProject.id)
+      .then((result) => {
+        if (cancelled) return
+        setProjectFiles(result.entries)
+        setSelectedFilePath('')
+        setFileContent('')
+        setSavedFileContent('')
+        if (result.truncated) {
+          setEditorError(
+            'The project file list was truncated. Some files are not shown.',
+          )
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        console.error('Unable to list project files', error)
+        setProjectFiles([])
+        setEditorError(
+          error instanceof Error
+            ? error.message
+            : 'Project files could not be loaded.',
+        )
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProjectFiles(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedProject?.id, selectedProject?.rootPath])
 
   useEffect(() => {
     const handleInstallPrompt = (event: Event) => {
@@ -210,20 +399,28 @@ function App() {
     try {
       const files = buildProjectFiles(framework, name, idea)
       let rootPath = ''
+      let projectId: string = crypto.randomUUID()
 
       if (window.workspaceApi) {
-        const result = await window.workspaceApi.createProject({ name, files })
+        const result = await window.workspaceApi.createProject({
+          name,
+          description: idea,
+          files,
+          projectType,
+          framework,
+        })
         if (result.canceled) {
           setCreatingProject(false)
           return
         }
+        projectId = result.projectId ?? projectId
         rootPath = result.rootPath ?? ''
       } else {
         rootPath = await writeBrowserProject(name, files)
       }
 
       const project: Project = {
-        id: crypto.randomUUID(),
+        id: projectId,
         name,
         description: idea,
         framework,
@@ -253,6 +450,69 @@ function App() {
       )
     } finally {
       setCreatingProject(false)
+    }
+  }
+
+  const openProjectFile = async (relativePath: string) => {
+    if (
+      fileIsDirty &&
+      !window.confirm('Discard unsaved changes and open another file?')
+    ) {
+      return
+    }
+    if (!selectedProject?.rootPath || !window.workspaceApi) return
+
+    setLoadingFile(true)
+    setEditorError('')
+
+    try {
+      const result = await window.workspaceApi.readProjectFile({
+        projectId: selectedProject.id,
+        relativePath,
+      })
+      setSelectedFilePath(result.path)
+      setFileContent(result.content)
+      setSavedFileContent(result.content)
+    } catch (error) {
+      console.error('Unable to read project file', error)
+      setEditorError(
+        error instanceof Error
+          ? error.message
+          : 'The project file could not be opened.',
+      )
+    } finally {
+      setLoadingFile(false)
+    }
+  }
+
+  const saveProjectFile = async () => {
+    if (
+      !selectedProject?.rootPath ||
+      !selectedFilePath ||
+      !window.workspaceApi
+    ) {
+      return
+    }
+
+    setSavingFile(true)
+    setEditorError('')
+
+    try {
+      await window.workspaceApi.writeProjectFile({
+        projectId: selectedProject.id,
+        relativePath: selectedFilePath,
+        content: fileContent,
+      })
+      setSavedFileContent(fileContent)
+    } catch (error) {
+      console.error('Unable to save project file', error)
+      setEditorError(
+        error instanceof Error
+          ? error.message
+          : 'The project file could not be saved.',
+      )
+    } finally {
+      setSavingFile(false)
     }
   }
 
@@ -402,9 +662,9 @@ function App() {
           </div>
         </header>
 
-        {(storageError || appError) && (
+        {(storageError || appError || editorError) && (
           <div className="error-banner" role="alert">
-            {appError || storageError}
+            {appError || storageError || editorError}
           </div>
         )}
 
@@ -499,6 +759,52 @@ function App() {
               >
                 Continue with an agent
               </button>
+            </div>
+          </section>
+        )}
+
+        {selectedProject?.rootPath && window.workspaceApi && (
+          <section className="editor-panel">
+            <div className="editor-heading">
+              <div>
+                <p className="eyebrow">Project files</p>
+                <h2>Explorer and editor</h2>
+              </div>
+              {fileIsDirty && <span className="unsaved-label">Unsaved</span>}
+            </div>
+            <div className="editor-layout">
+              <aside className="file-explorer" aria-label="Project file explorer">
+                {loadingProjectFiles ? (
+                  <p className="editor-message">Loading project files…</p>
+                ) : fileTree.length > 0 ? (
+                  <FileExplorer
+                    nodes={fileTree}
+                    selectedPath={selectedFilePath}
+                    onOpen={openProjectFile}
+                  />
+                ) : (
+                  <p className="editor-message">No project files found.</p>
+                )}
+              </aside>
+              <div className="code-editor">
+                <div className="code-editor-toolbar">
+                  <strong>{selectedFilePath || 'Select a file'}</strong>
+                  <button
+                    className="secondary-button"
+                    onClick={saveProjectFile}
+                    disabled={!selectedFilePath || !fileIsDirty || savingFile}
+                  >
+                    {savingFile ? 'Saving…' : 'Save'}
+                  </button>
+                </div>
+                <textarea
+                  aria-label="Project file editor"
+                  value={fileContent}
+                  onChange={(event) => setFileContent(event.target.value)}
+                  disabled={!selectedFilePath || loadingFile}
+                  spellCheck={false}
+                />
+              </div>
             </div>
           </section>
         )}

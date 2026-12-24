@@ -1,4 +1,5 @@
 const path = require('node:path')
+const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
@@ -9,10 +10,35 @@ const {
   isDuplicateProjectRoot,
   scanProject,
 } = require('./project-importer.cjs')
+const {
+  listProjectFiles,
+  readProjectFile,
+  writeProjectFile,
+} = require('./project-files.cjs')
 
 let workspaceStore
 let mainWindow
 let allowedRendererUrl
+
+function projectTypeKey(projectType) {
+  const types = {
+    'Web application': 'web',
+    'Mobile application': 'mobile',
+    'Desktop application': 'desktop',
+    'Full-stack application': 'full-stack',
+    'AI application': 'ai',
+  }
+  return types[projectType] ?? 'unknown'
+}
+
+function frameworkKey(framework) {
+  const frameworks = {
+    'React + TypeScript': 'react-typescript',
+    'Python + FastAPI': 'python-fastapi',
+    'Node.js + Express': 'node-express',
+  }
+  return frameworks[framework] ?? 'unknown'
+}
 
 async function createProject(event, project) {
   assertTrustedIpcSender(event, {
@@ -32,7 +58,34 @@ async function createProject(event, project) {
     selection.filePaths[0],
     project,
   )
-  return { canceled: false, rootPath }
+  const projectId = randomUUID()
+  const now = new Date().toISOString()
+
+  try {
+    await workspaceStore.projects.create({
+      id: projectId,
+      name: project.name.trim(),
+      description: project.description ?? '',
+      projectType: projectTypeKey(project.projectType),
+      framework: frameworkKey(project.framework),
+      status: 'planning',
+      rootPath,
+      createdAt: now,
+      updatedAt: now,
+    })
+  } catch (error) {
+    try {
+      await fs.rm(rootPath, { recursive: true, force: true })
+    } catch (cleanupError) {
+      throw new Error(
+        'Project persistence failed and the created folder could not be removed.',
+        { cause: cleanupError },
+      )
+    }
+    throw error
+  }
+
+  return { canceled: false, projectId, rootPath }
 }
 
 async function importProject(event) {
@@ -96,6 +149,39 @@ async function importProject(event) {
       manifestInfo: scanned.manifestInfo,
     },
   }
+}
+
+async function listFiles(event, projectId) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+  return listProjectFiles(workspaceStore, projectId)
+}
+
+async function readFile(event, request) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+  return readProjectFile(
+    workspaceStore,
+    request.projectId,
+    request.relativePath,
+  )
+}
+
+async function writeFile(event, request) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+  return writeProjectFile(
+    workspaceStore,
+    request.projectId,
+    request.relativePath,
+    request.content,
+  )
 }
 
 function webEntry() {
@@ -172,6 +258,9 @@ app.whenReady().then(async () => {
   try {
     ipcMain.handle('workspace:create-project', createProject)
     ipcMain.handle('workspace:import-project', importProject)
+    ipcMain.handle('workspace:list-project-files', listFiles)
+    ipcMain.handle('workspace:read-project-file', readFile)
+    ipcMain.handle('workspace:write-project-file', writeFile)
     createWindow()
 
     app.on('activate', () => {
