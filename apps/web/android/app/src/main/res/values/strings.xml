@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Universal AI Workspace</string>
+    <string name="title_activity_main">Universal AI Workspace</string>
+    <string name="package_name">com.universalai.workspace</string>
+    <string name="custom_url_scheme">com.universalai.workspace</string>
+</resources>

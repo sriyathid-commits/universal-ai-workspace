@@ -1,0 +1,43 @@
+{
+  "name": "desktop",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Universal AI Workspace desktop application",
+  "author": "Universal AI Workspace",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "npm run build --workspace=web && electron .",
+    "build": "npm run build --workspace=web && electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "39.8.10",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.universalai.workspace",
+    "productName": "Universal AI Workspace",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "Universal-AI-Workspace-${version}-Setup.${ext}"
+    }
+  }
+}

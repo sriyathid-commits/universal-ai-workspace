@@ -1,0 +1,21 @@
+{
+  "name": "@universal-ai/project-core",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./repositories": "./src/repositories.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint src test"
+  },
+  "devDependencies": {
+    "oxlint": "^1.98.0",
+    "typescript": "~7.1.2"
+  }
+}

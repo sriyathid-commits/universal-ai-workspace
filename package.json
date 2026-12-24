@@ -1,0 +1,21 @@
+{
+  "name": "universal-ai-workspace",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/desktop",
+    "packages/project-core"
+  ],
+  "scripts": {
+    "test": "npm run test --workspace=@universal-ai/project-core",
+    "lint": "npm run lint --workspace=web && npm run lint --workspace=@universal-ai/project-core",
+    "typecheck": "npm run typecheck --workspace=web && npm run typecheck --workspace=@universal-ai/project-core",
+    "web:dev": "npm run dev --workspace=web",
+    "web:build": "npm run build --workspace=web",
+    "desktop:dev": "npm run dev --workspace=desktop",
+    "desktop:build": "npm run build --workspace=desktop",
+    "android:sync": "npm run android:sync --workspace=web",
+    "android:open": "npm run android:open --workspace=web",
+    "android:debug": "npm run android:debug --workspace=web"
+  }
+}
