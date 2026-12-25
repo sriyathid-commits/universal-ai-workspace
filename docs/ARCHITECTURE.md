@@ -60,6 +60,12 @@ database and must not be used for durable project memory.
 - Command allowlisting and working-directory confinement
 - Timeouts, output limits, and cancellation
 - OS-protected provider credentials
+- The local OpenAI-compatible provider reads its endpoint only from trusted
+  main-process provider configuration. It accepts HTTP `/v1` URLs with literal
+  IPv4 loopback or `::1` hosts only; it rejects DNS names, redirects,
+  credentials, query strings, fragments, and custom headers. Requests use a
+  dedicated direct HTTP dispatcher so environment proxy settings cannot route
+  local inference traffic elsewhere.
 - CSP for web and Electron renderer content
 - Code signing for Windows installers
 

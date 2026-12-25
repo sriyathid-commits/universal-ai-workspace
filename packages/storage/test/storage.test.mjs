@@ -260,15 +260,33 @@ test('persists agent tasks and provider configs', async (t) => {
     [agentTask],
   )
 
-  const provider = {
-    id: 'provider-1',
-    provider: 'local',
-    model: 'qwen',
-    createdAt: '2026-12-24T00:00:00.000Z',
-    updatedAt: '2026-12-24T00:00:00.000Z',
+  const providers = [
+    {
+      id: 'provider-local',
+      provider: 'local',
+      model: 'qwen',
+      createdAt: '2026-12-24T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+    },
+    {
+      id: 'provider-anthropic',
+      provider: 'anthropic',
+      model: 'claude-test',
+      createdAt: '2026-12-24T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+    },
+  ]
+  for (const provider of providers) {
+    await store.providers.create(provider)
+    assert.deepEqual(
+      await store.providers.getById(provider.id),
+      provider,
+    )
   }
-  await store.providers.create(provider)
-  assert.deepEqual(await store.providers.getById(provider.id), provider)
+  assert.deepEqual(
+    new Set((await store.providers.list()).map(({ provider }) => provider)),
+    new Set(['local', 'anthropic']),
+  )
   store.close()
 })
 

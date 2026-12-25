@@ -2,10 +2,20 @@ const path = require('node:path')
 const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  safeStorage,
+  shell,
+} = require('electron')
 
 const { createProjectAtParent } = require('./filesystem.cjs')
-const { assertTrustedIpcSender } = require('./ipc-security.cjs')
+const {
+  assertTrustedIpcSender,
+  resolveDevelopmentRendererUrl,
+} = require('./ipc-security.cjs')
 const {
   isDuplicateProjectRoot,
   scanProject,
@@ -19,6 +29,26 @@ const {
   createBuildTestIpcHandlers,
   createBuildTestService,
 } = require('./build-test.cjs')
+const {
+  createAIManager,
+  createAIIpcHandlers,
+} = require('./ai-manager.cjs')
+const {
+  createAIContextService,
+  verifyProjectContextSnapshot,
+} = require('./ai-context.cjs')
+const {
+  createAISettingsIpcHandlers,
+  createAISettingsService,
+} = require('./ai-settings.cjs')
+const { createAnthropicAdapter } = require('./ai-providers/anthropic.cjs')
+const { createGeminiAdapter } = require('./ai-providers/gemini.cjs')
+const {
+  createLocalOpenAIAdapter,
+  normalizeLocalEndpoint,
+} = require('./ai-providers/local-openai.cjs')
+const { createOpenAIAdapter } = require('./ai-providers/openai.cjs')
+const { createAISecretStore } = require('./ai-secret-store.cjs')
 const { TerminalRunManager } = require('./terminal-manager.cjs')
 const {
   requiresProjectApproval,
@@ -30,6 +60,9 @@ let allowedRendererUrl
 let terminalManager
 let buildTestService
 let buildTestIpcHandlers
+let aiManager
+let aiIpcHandlers
+let aiSettingsIpcHandlers
 
 function projectTypeKey(projectType) {
   const types = {
@@ -285,9 +318,12 @@ function webEntry() {
 }
 
 function createWindow() {
-  const startUrl = process.env.ELECTRON_START_URL
+  const startUrl = resolveDevelopmentRendererUrl(
+    process.env.ELECTRON_START_URL,
+    app.isPackaged,
+  )
   allowedRendererUrl = startUrl
-    ? new URL(startUrl).href
+    ? startUrl
     : pathToFileURL(webEntry()).href
 
   mainWindow = new BrowserWindow({
@@ -357,6 +393,61 @@ app.whenReady().then(async () => {
         }),
       service: buildTestService,
     })
+    const aiSecretStore = createAISecretStore({
+      safeStorage,
+      userDataPath: app.getPath('userData'),
+    })
+    const aiContextService = createAIContextService({
+      store: workspaceStore,
+    })
+    const providerAdapters = [
+      createOpenAIAdapter({ secretStore: aiSecretStore }),
+      createAnthropicAdapter({ secretStore: aiSecretStore }),
+      createGeminiAdapter({ secretStore: aiSecretStore }),
+      createLocalOpenAIAdapter({
+        getConfigurations: () => workspaceStore.providers.list(),
+      }),
+    ]
+    aiManager = createAIManager({
+      store: workspaceStore,
+      conversationHistory: workspaceStore.conversationHistory,
+      secretStore: aiSecretStore,
+      contextService: aiContextService,
+      verifyProjectContextSnapshot,
+      adapters: providerAdapters,
+      onEvent: (event, owner) => {
+        if (
+          !owner ||
+          owner.isDestroyed() ||
+          owner !== mainWindow?.webContents ||
+          owner.getURL() !== allowedRendererUrl
+        ) {
+          return
+        }
+        owner.send('workspace:ai-event', event)
+      },
+    })
+    aiIpcHandlers = createAIIpcHandlers({
+      authorize: (event) =>
+        assertTrustedIpcSender(event, {
+          mainWebContentsId: mainWindow?.webContents.id,
+          allowedRendererUrl,
+        }),
+      manager: aiManager,
+    })
+    aiSettingsIpcHandlers = createAISettingsIpcHandlers({
+      authorize: (event) =>
+        assertTrustedIpcSender(event, {
+          mainWebContentsId: mainWindow?.webContents.id,
+          allowedRendererUrl,
+        }),
+      service: createAISettingsService({
+        store: workspaceStore,
+        secretStore: aiSecretStore,
+        adapters: providerAdapters,
+        verifyLocalEndpoint: normalizeLocalEndpoint,
+      }),
+    })
   } catch (error) {
     console.error('Unable to initialize the workspace database', error)
     dialog.showErrorBox(
@@ -387,6 +478,37 @@ app.whenReady().then(async () => {
       'workspace:cancel-project-terminal-runs',
       cancelProjectTerminal,
     )
+    ipcMain.handle('workspace:start-ai-request', aiIpcHandlers.start)
+    ipcMain.handle('workspace:cancel-ai-request', aiIpcHandlers.cancel)
+    ipcMain.handle(
+      'workspace:cancel-project-ai-requests',
+      aiIpcHandlers.cancelProject,
+    )
+    ipcMain.handle('workspace:get-ai-conversation-history', aiIpcHandlers.history)
+    ipcMain.handle(
+      'workspace:get-ai-provider-settings',
+      aiSettingsIpcHandlers.getStatus,
+    )
+    ipcMain.handle(
+      'workspace:save-ai-provider-key',
+      aiSettingsIpcHandlers.saveCredential,
+    )
+    ipcMain.handle(
+      'workspace:remove-ai-provider-key',
+      aiSettingsIpcHandlers.removeCredential,
+    )
+    ipcMain.handle(
+      'workspace:save-ai-provider-model',
+      aiSettingsIpcHandlers.saveModel,
+    )
+    ipcMain.handle(
+      'workspace:save-ai-local-provider',
+      aiSettingsIpcHandlers.saveLocalConfiguration,
+    )
+    ipcMain.handle(
+      'workspace:test-ai-provider-connection',
+      aiSettingsIpcHandlers.testConnection,
+    )
     createWindow()
 
     app.on('activate', () => {
@@ -404,6 +526,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   try {
+    aiManager?.dispose()
     buildTestService?.cancelAll()
     terminalManager?.stopAll()
     workspaceStore?.close()

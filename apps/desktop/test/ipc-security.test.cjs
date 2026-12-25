@@ -4,6 +4,7 @@ const test = require('node:test')
 const {
   assertTrustedIpcSender,
   isTrustedIpcSender,
+  resolveDevelopmentRendererUrl,
 } = require('../ipc-security.cjs')
 
 const options = {
@@ -63,4 +64,46 @@ test('throws an explicit error for an untrusted sender', () => {
       ),
     /untrusted renderer/,
   )
+})
+
+test('only trusts loopback HTTP renderer URLs in unpackaged development', () => {
+  assert.equal(
+    resolveDevelopmentRendererUrl(
+      'http://localhost:5173/',
+      false,
+    ),
+    'http://localhost:5173/',
+  )
+  assert.equal(
+    resolveDevelopmentRendererUrl(
+      'http://127.0.0.2:5173/',
+      false,
+    ),
+    'http://127.0.0.2:5173/',
+  )
+  assert.equal(
+    resolveDevelopmentRendererUrl(
+      'http://[::1]:5173/',
+      false,
+    ),
+    'http://[::1]:5173/',
+  )
+  assert.equal(
+    resolveDevelopmentRendererUrl(
+      'https://attacker.example/',
+      true,
+    ),
+    undefined,
+  )
+  for (const value of [
+    'https://attacker.example/',
+    'http://attacker.example/',
+    'file:///tmp/renderer.html',
+    'http://user:password@localhost:5173/',
+  ]) {
+    assert.throws(
+      () => resolveDevelopmentRendererUrl(value, false),
+      /loopback HTTP/,
+    )
+  }
 })

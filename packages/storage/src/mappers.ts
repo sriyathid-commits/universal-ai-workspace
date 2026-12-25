@@ -182,6 +182,7 @@ function isProviderName(value: string): value is ProviderName {
   return (
     value === 'openai' ||
     value === 'claude' ||
+    value === 'anthropic' ||
     value === 'gemini' ||
     value === 'local'
   )

@@ -1,6 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import { buildProjectFiles, type ProjectFile } from './projectScaffolder'
+import { applyAIChatEvent, type ChatMessage } from './aiChatState'
+
+type AIProvider = 'openai' | 'anthropic' | 'gemini' | 'local'
+type AgentRole =
+  | 'planner'
+  | 'coder'
+  | 'tester'
+  | 'debugger'
+  | 'devops'
+  | 'documenter'
+  | 'reviewer'
+
+type AIProviderStatus = {
+  provider: AIProvider
+  configured: boolean
+  configurationError?: string
+  credentialRequired: boolean
+  credentialSaved: boolean
+  credentialStatus: 'saved' | 'not-saved' | 'unavailable' | 'not-required'
+  models: string[]
+  model?: string
+  endpoint?: string
+}
+
+type AIConversationMessage = {
+  role: 'user' | 'assistant'
+  content: string
+  provider?: string
+  model?: string
+  createdAt: string
+}
 
 type ProjectStatus = 'Planning' | 'Ready' | 'In progress'
 
@@ -17,6 +48,25 @@ type Project = {
   languages?: string[]
   fileCount?: number
 }
+
+type WorkspaceView = 'workspace' | 'chat' | 'providers'
+
+const AI_PROVIDERS: { id: AIProvider; label: string }[] = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'gemini', label: 'Google Gemini' },
+  { id: 'local', label: 'Local models' },
+]
+
+const AGENT_ROLES: { id: AgentRole; label: string }[] = [
+  { id: 'planner', label: 'Planner' },
+  { id: 'coder', label: 'Coder' },
+  { id: 'tester', label: 'Tester' },
+  { id: 'debugger', label: 'Debugger' },
+  { id: 'reviewer', label: 'Reviewer' },
+  { id: 'documenter', label: 'Documentation' },
+  { id: 'devops', label: 'DevOps' },
+]
 
 type ImportedProject = {
   id: string
@@ -52,6 +102,22 @@ type TerminalEvent = {
   code?: number | null
   signal?: string | null
   message?: string
+}
+
+type AIStreamEvent = {
+  type: 'start' | 'delta' | 'usage' | 'complete' | 'cancelled' | 'error'
+  requestId: string
+  text?: string
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+  finishReason?: string
+  reason?: string
+  error?: {
+    code: string
+    message: string
+    retryable: boolean
+    provider?: string
+    statusCode?: number
+  }
 }
 
 type BuildTestOperation = 'build' | 'test'
@@ -144,6 +210,46 @@ type WorkspaceApi = {
   cancelProjectTerminalRuns: (
     projectId: string,
   ) => Promise<{ cancelled: number }>
+  cancelProjectAIRequests: (
+    projectId: string,
+  ) => Promise<{ cancelled: number }>
+  startAIRequest: (request: {
+    projectId: string
+    provider: AIProvider
+    model: string
+    role: AgentRole
+    message: string
+  }) => Promise<{ requestId: string }>
+  cancelAIRequest: (requestId: string) => Promise<{ cancelled: boolean }>
+  getAIConversationHistory: (projectId: string) => Promise<{
+    messages: AIConversationMessage[]
+  }>
+  getAIProviderSettings: () => Promise<{
+    providers: AIProviderStatus[]
+  }>
+  saveAIProviderKey: (request: {
+    provider: Exclude<AIProvider, 'local'>
+    apiKey: string
+  }) => Promise<{ saved: boolean }>
+  removeAIProviderKey: (
+    provider: Exclude<AIProvider, 'local'>,
+  ) => Promise<{ removed: boolean }>
+  saveAIProviderModel: (request: {
+    provider: Exclude<AIProvider, 'local'>
+    model: string
+  }) => Promise<{ saved: boolean }>
+  saveAILocalProvider: (request: {
+    model: string
+    baseUrl: string
+  }) => Promise<{ saved: boolean }>
+  testAIProviderConnection: (provider: AIProvider) => Promise<{
+    success: boolean
+    code?: string
+    message: string
+  }>
+  onAIStreamEvent: (
+    callback: (event: AIStreamEvent) => void,
+  ) => () => void
   onTerminalEvent: (
     callback: (event: TerminalEvent) => void,
   ) => () => void
@@ -304,6 +410,7 @@ function restoreProjects(): { projects: Project[]; error: string } {
 }
 
 function App() {
+  const [activeView, setActiveView] = useState<WorkspaceView>('workspace')
   const [restored] = useState(restoreProjects)
   const [projects, setProjects] = useState<Project[]>(restored.projects)
   const [selectedProjectId, setSelectedProjectId] = useState(
@@ -341,8 +448,37 @@ function App() {
   const [description, setDescription] = useState('')
   const [framework, setFramework] = useState('React + TypeScript')
   const [projectType, setProjectType] = useState('Web application')
+  const [providerStatuses, setProviderStatuses] = useState<AIProviderStatus[]>([])
+  const [loadingProviderSettings, setLoadingProviderSettings] = useState(false)
+  const [providerSettingsError, setProviderSettingsError] = useState('')
+  const [providerSettingsNotice, setProviderSettingsNotice] = useState('')
+  const [providerModelDrafts, setProviderModelDrafts] = useState<
+    Partial<Record<AIProvider, string>>
+  >({})
+  const [localEndpointDraft, setLocalEndpointDraft] = useState('')
+  const [localModelDraft, setLocalModelDraft] = useState('')
+  const [providerBusy, setProviderBusy] = useState('')
+  const [connectionResults, setConnectionResults] = useState<
+    Partial<Record<AIProvider, { success: boolean; message: string }>>
+  >({})
+  const [chatProvider, setChatProvider] = useState<AIProvider>('openai')
+  const [chatRole, setChatRole] = useState<AgentRole>('coder')
+  const [chatModel, setChatModel] = useState('')
+  const [chatInput, setChatInput] = useState('')
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
+  const [loadingChatHistory, setLoadingChatHistory] = useState(false)
+  const [chatRunning, setChatRunning] = useState(false)
+  const [chatError, setChatError] = useState('')
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const providerKeyInputRefs = useRef<
+    Partial<Record<Exclude<AIProvider, 'local'>, HTMLInputElement | null>>
+  >({})
   const terminalRunIdRef = useRef('')
+  const activeAIRequestIdRef = useRef('')
+  const activeAIProjectIdRef = useRef('')
+  const startingAIRequestRef = useRef(false)
+  const pendingAIEventsRef = useRef<AIStreamEvent[]>([])
+  const terminalAIRequestIdsRef = useRef(new Set<string>())
   const buildTestRunRef = useRef<BuildTestRun | null>(null)
   const buildTestPendingRef = useRef(false)
   const pendingBuildTestEventsRef = useRef(
@@ -351,6 +487,14 @@ function App() {
 
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? projects[0]
+  const selectedChatProviderStatus = providerStatuses.find(
+    (provider) => provider.provider === chatProvider,
+  )
+  const effectiveChatModel =
+    chatModel ||
+    selectedChatProviderStatus?.model ||
+    selectedChatProviderStatus?.models[0] ||
+    ''
 
   const fileTree = buildFileTree(projectFiles)
   const fileIsDirty = fileContent !== savedFileContent
@@ -361,6 +505,293 @@ function App() {
   const storeBuildTestRun = (run: BuildTestRun | null) => {
     buildTestRunRef.current = run
     setBuildTestRun(run)
+  }
+
+  const refreshProviderSettings = async (): Promise<void> => {
+    if (!window.workspaceApi) {
+      setProviderStatuses([])
+      return
+    }
+    setLoadingProviderSettings(true)
+    setProviderSettingsError('')
+    try {
+      const result = await window.workspaceApi.getAIProviderSettings()
+      setProviderStatuses(result.providers)
+      setProviderModelDrafts(
+        Object.fromEntries(
+          result.providers
+            .filter((provider) => provider.model)
+            .map((provider) => [provider.provider, provider.model]),
+        ),
+      )
+      const local = result.providers.find(
+        (provider) => provider.provider === 'local',
+      )
+      setLocalEndpointDraft(local?.endpoint ?? '')
+      setLocalModelDraft(local?.model ?? '')
+    } catch (error) {
+      console.error('Unable to load AI provider settings', error)
+      setProviderSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'AI provider settings could not be loaded.',
+      )
+    } finally {
+      setLoadingProviderSettings(false)
+    }
+  }
+
+  const applyAIEvent = (event: AIStreamEvent): void => {
+    const requestId = activeAIRequestIdRef.current
+    if (
+      !requestId ||
+      event.requestId !== requestId ||
+      activeAIProjectIdRef.current !== selectedProjectIdRef.current ||
+      terminalAIRequestIdsRef.current.has(requestId)
+    ) {
+      return
+    }
+    setChatMessages((current) =>
+      applyAIChatEvent(current, event, requestId, false).messages,
+    )
+    if (
+      event.type === 'complete' ||
+      event.type === 'cancelled' ||
+      event.type === 'error'
+    ) {
+      terminalAIRequestIdsRef.current.add(requestId)
+      if (terminalAIRequestIdsRef.current.size > 32) {
+        const oldest = terminalAIRequestIdsRef.current.values().next().value
+        if (oldest) terminalAIRequestIdsRef.current.delete(oldest)
+      }
+      setChatRunning(false)
+      activeAIRequestIdRef.current = ''
+    }
+  }
+
+  const saveProviderCredential = async (
+    provider: Exclude<AIProvider, 'local'>,
+  ): Promise<void> => {
+    const apiKey = providerKeyInputRefs.current[provider]?.value ?? ''
+    if (!apiKey) {
+      setProviderSettingsError('Enter an API key before saving.')
+      return
+    }
+    setProviderBusy(provider)
+    setProviderSettingsError('')
+    setProviderSettingsNotice('')
+    try {
+      await window.workspaceApi?.saveAIProviderKey({ provider, apiKey })
+      if (providerKeyInputRefs.current[provider]) {
+        providerKeyInputRefs.current[provider]!.value = ''
+      }
+      setProviderSettingsNotice(`${provider} credentials were saved securely.`)
+      await refreshProviderSettings()
+    } catch (error) {
+      console.error('Unable to save provider credentials')
+      setProviderSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'The provider credential could not be saved.',
+      )
+    } finally {
+      setProviderBusy('')
+    }
+  }
+
+  const removeProviderCredential = async (
+    provider: Exclude<AIProvider, 'local'>,
+  ): Promise<void> => {
+    setProviderBusy(provider)
+    setProviderSettingsError('')
+    setProviderSettingsNotice('')
+    try {
+      await window.workspaceApi?.removeAIProviderKey(provider)
+      setProviderSettingsNotice(`${provider} credentials were removed.`)
+      await refreshProviderSettings()
+    } catch (error) {
+      setProviderSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'The provider credential could not be removed.',
+      )
+    } finally {
+      setProviderBusy('')
+    }
+  }
+
+  const saveProviderModel = async (
+    provider: Exclude<AIProvider, 'local'>,
+  ): Promise<void> => {
+    const model = providerModelDrafts[provider]
+    if (!model) return
+    setProviderBusy(provider)
+    setProviderSettingsError('')
+    setProviderSettingsNotice('')
+    try {
+      await window.workspaceApi?.saveAIProviderModel({ provider, model })
+      setProviderSettingsNotice(`${provider} model selection was saved.`)
+      await refreshProviderSettings()
+    } catch (error) {
+      setProviderSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'The provider model could not be saved.',
+      )
+    } finally {
+      setProviderBusy('')
+    }
+  }
+
+  const saveLocalProvider = async (): Promise<void> => {
+    setProviderBusy('local')
+    setProviderSettingsError('')
+    setProviderSettingsNotice('')
+    try {
+      await window.workspaceApi?.saveAILocalProvider({
+        model: localModelDraft,
+        baseUrl: localEndpointDraft,
+      })
+      setProviderSettingsNotice('Local model configuration was saved.')
+      await refreshProviderSettings()
+    } catch (error) {
+      setProviderSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'The local provider configuration could not be saved.',
+      )
+    } finally {
+      setProviderBusy('')
+    }
+  }
+
+  const testProviderConnection = async (
+    provider: AIProvider,
+  ): Promise<void> => {
+    setProviderBusy(`test-${provider}`)
+    setConnectionResults((current) => ({
+      ...current,
+      [provider]: undefined,
+    }))
+    try {
+      const result =
+        await window.workspaceApi?.testAIProviderConnection(provider)
+      if (result) {
+        setConnectionResults((current) => ({
+          ...current,
+          [provider]: {
+            success: result.success,
+            message: result.message,
+          },
+        }))
+      }
+    } catch {
+      setConnectionResults((current) => ({
+        ...current,
+        [provider]: {
+          success: false,
+          message: 'The connection test could not be completed.',
+        },
+      }))
+    } finally {
+      setProviderBusy('')
+    }
+  }
+
+  const sendChatMessage = async (): Promise<void> => {
+    const message = chatInput.trim()
+    const projectId = selectedProject?.id
+    if (
+      !message ||
+      !projectId ||
+      !effectiveChatModel ||
+      chatRunning ||
+      loadingChatHistory ||
+      startingAIRequestRef.current ||
+      !window.workspaceApi
+    ) {
+      return
+    }
+    const status = providerStatuses.find(
+      (provider) => provider.provider === chatProvider,
+    )
+    if (
+      !status?.configured ||
+      (status.credentialRequired && !status.credentialSaved)
+    ) {
+      setChatError('Configure this provider in AI providers before chatting.')
+      return
+    }
+
+    setChatError('')
+    setChatInput('')
+    setChatRunning(true)
+    activeAIProjectIdRef.current = projectId
+    activeAIRequestIdRef.current = ''
+    startingAIRequestRef.current = true
+    pendingAIEventsRef.current = []
+    const createdAt = new Date().toISOString()
+    setChatMessages((current) => [
+      ...current,
+      {
+        id: `user-${crypto.randomUUID()}`,
+        role: 'user',
+        content: message,
+        createdAt,
+        provider: chatProvider,
+        model: effectiveChatModel,
+      },
+    ])
+
+    try {
+      const result = await window.workspaceApi.startAIRequest({
+        projectId,
+        provider: chatProvider,
+        model: effectiveChatModel,
+        role: chatRole,
+        message,
+      })
+      if (selectedProjectIdRef.current !== projectId) {
+        await window.workspaceApi.cancelAIRequest(result.requestId)
+        return
+      }
+      activeAIRequestIdRef.current = result.requestId
+      setChatMessages((current) => [
+        ...current,
+        {
+          id: result.requestId,
+          role: 'assistant',
+          content: '',
+          createdAt: new Date().toISOString(),
+          provider: chatProvider,
+          model: chatModel,
+          status: 'streaming',
+        },
+      ])
+      startingAIRequestRef.current = false
+      const queued = pendingAIEventsRef.current
+      pendingAIEventsRef.current = []
+      for (const event of queued) applyAIEvent(event)
+    } catch (error) {
+      startingAIRequestRef.current = false
+      pendingAIEventsRef.current = []
+      setChatRunning(false)
+      setChatError(
+        error instanceof Error
+          ? error.message
+          : 'The AI request could not be started.',
+      )
+    }
+  }
+
+  const cancelAIRequest = async (): Promise<void> => {
+    const requestId = activeAIRequestIdRef.current
+    if (!requestId || !window.workspaceApi) return
+    try {
+      await window.workspaceApi.cancelAIRequest(requestId)
+    } catch {
+      setChatError('The AI request could not be cancelled.')
+    }
   }
 
   const applyBuildTestEvent = (event: TerminalEvent): boolean => {
@@ -556,6 +987,127 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (activeView !== 'providers' && activeView !== 'chat') {
+      for (const input of Object.values(providerKeyInputRefs.current)) {
+        if (input) input.value = ''
+      }
+      return
+    }
+    if (!window.workspaceApi) return
+    let cancelled = false
+    const keyInputRefs = providerKeyInputRefs.current
+    queueMicrotask(() => {
+      if (cancelled) return
+      setLoadingProviderSettings(true)
+      setProviderSettingsError('')
+    })
+    window.workspaceApi
+      .getAIProviderSettings()
+      .then((result) => {
+        if (cancelled) return
+        setProviderStatuses(result.providers)
+        setProviderModelDrafts(
+          Object.fromEntries(
+            result.providers
+              .filter((provider) => provider.model)
+              .map((provider) => [provider.provider, provider.model]),
+          ),
+        )
+        const local = result.providers.find(
+          (provider) => provider.provider === 'local',
+        )
+        setLocalEndpointDraft(local?.endpoint ?? '')
+        setLocalModelDraft(local?.model ?? '')
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        console.error('Unable to load AI provider settings', error)
+        setProviderSettingsError(
+          error instanceof Error
+            ? error.message
+            : 'AI provider settings could not be loaded.',
+        )
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProviderSettings(false)
+      })
+    return () => {
+      cancelled = true
+      for (const input of Object.values(keyInputRefs)) {
+        if (input) input.value = ''
+      }
+    }
+  }, [activeView])
+
+  useEffect(() => {
+    const projectId = selectedProject?.id ?? ''
+    let cancelled = false
+    activeAIProjectIdRef.current = projectId
+    activeAIRequestIdRef.current = ''
+    startingAIRequestRef.current = false
+    pendingAIEventsRef.current = []
+    terminalAIRequestIdsRef.current.clear()
+    queueMicrotask(() => {
+      if (cancelled) return
+      setChatRunning(false)
+      setChatError('')
+      setChatMessages([])
+    })
+    if (!projectId || !window.workspaceApi) {
+      queueMicrotask(() => {
+        if (!cancelled) setLoadingChatHistory(false)
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+
+    queueMicrotask(() => {
+      if (!cancelled) setLoadingChatHistory(true)
+    })
+    window.workspaceApi
+      .getAIConversationHistory(projectId)
+      .then((result) => {
+        if (cancelled || selectedProjectIdRef.current !== projectId) return
+        setChatMessages(
+          result.messages.map((message, index) => ({
+            id: `history-${projectId}-${index}-${message.createdAt}`,
+            role: message.role,
+            content: message.content,
+            createdAt: message.createdAt,
+            provider: message.provider,
+            model: message.model,
+            status: 'complete',
+          })),
+        )
+      })
+      .catch((error: unknown) => {
+        if (cancelled || selectedProjectIdRef.current !== projectId) return
+        console.error('Unable to load AI conversation history', error)
+        setChatError('Conversation history could not be loaded.')
+      })
+      .finally(() => {
+        if (!cancelled && selectedProjectIdRef.current === projectId) {
+          setLoadingChatHistory(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedProject?.id])
+
+  useEffect(() => {
+    if (!window.workspaceApi) return
+    return window.workspaceApi.onAIStreamEvent((event) => {
+      if (startingAIRequestRef.current) {
+        pendingAIEventsRef.current.push(event)
+        return
+      }
+      applyAIEvent(event)
+    })
+  }, [])
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(projects))
     } catch (error) {
@@ -737,6 +1289,9 @@ function App() {
     return () => {
       if (window.workspaceApi) {
         void window.workspaceApi.cancelProjectTerminalRuns(projectId)
+        if (projectId) {
+          void window.workspaceApi.cancelProjectAIRequests(projectId)
+        }
       }
       queueMicrotask(() => {
         setTerminalOutput('')
@@ -1105,21 +1660,26 @@ function App() {
         </button>
 
         <nav aria-label="Workspace navigation">
-          <button className="nav-item active">
+          <button
+            className={`nav-item ${activeView === 'workspace' ? 'active' : ''}`}
+            onClick={() => setActiveView('workspace')}
+          >
             <span aria-hidden="true">⌂</span>
             Workspace
           </button>
-          <button className="nav-item">
-            <span aria-hidden="true">◫</span>
-            Projects
+          <button
+            className={`nav-item ${activeView === 'chat' ? 'active' : ''}`}
+            onClick={() => setActiveView('chat')}
+          >
+            <span aria-hidden="true">✳</span>
+            AI chat
           </button>
-          <button className="nav-item">
-            <span aria-hidden="true">◇</span>
-            Agent tasks
-          </button>
-          <button className="nav-item">
-            <span aria-hidden="true">◎</span>
-            Memory
+          <button
+            className={`nav-item ${activeView === 'providers' ? 'active' : ''}`}
+            onClick={() => setActiveView('providers')}
+          >
+            <span aria-hidden="true">⚙</span>
+            AI providers
           </button>
         </nav>
 
@@ -1133,7 +1693,13 @@ function App() {
         <header className="topbar">
           <div>
             <p className="eyebrow">Universal AI Workspace</p>
-            <h1>Good evening, builder.</h1>
+            <h1>
+              {activeView === 'workspace'
+                ? 'Good evening, builder.'
+                : activeView === 'chat'
+                  ? 'Project chat'
+                  : 'AI providers'}
+            </h1>
           </div>
           <div className="topbar-actions">
             {installPrompt && (
@@ -1153,6 +1719,8 @@ function App() {
           </div>
         )}
 
+        {activeView === 'workspace' ? (
+          <>
         <section className="hero-panel">
           <div>
             <span className="hero-kicker">Start from an idea</span>
@@ -1469,6 +2037,458 @@ function App() {
                 </pre>
               </section>
             )}
+          </section>
+        )}
+          </>
+        ) : activeView === 'providers' ? (
+          <section className="provider-settings-page">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">Model connections</p>
+                <h2>Choose the models that power your workspace</h2>
+              </div>
+              {loadingProviderSettings && (
+                <span className="provider-muted">Refreshing settings…</span>
+              )}
+            </div>
+            <p className="provider-page-intro">
+              Credentials stay in the encrypted desktop secret store. They are
+              never shown again after saving.
+            </p>
+            {!window.workspaceApi && (
+              <div className="error-banner" role="status">
+                Provider settings are available in the Windows desktop app.
+              </div>
+            )}
+            {providerSettingsError && (
+              <p className="provider-error" role="alert">
+                {providerSettingsError}
+              </p>
+            )}
+            {providerSettingsNotice && (
+              <p className="provider-success" role="status">
+                {providerSettingsNotice}
+              </p>
+            )}
+            <div className="provider-grid">
+              {AI_PROVIDERS.map((provider) => {
+                const status = providerStatuses.find(
+                  (item) => item.provider === provider.id,
+                )
+                const model =
+                  providerModelDrafts[provider.id] ??
+                  status?.model ??
+                  status?.models[0] ??
+                  ''
+                const busy =
+                  providerBusy === provider.id ||
+                  providerBusy === `test-${provider.id}`
+                const connection = connectionResults[provider.id]
+                return (
+                  <article className="provider-card" key={provider.id}>
+                    <div className="provider-card-heading">
+                      <div>
+                        <p className="eyebrow">Provider</p>
+                        <h3>{provider.label}</h3>
+                      </div>
+                      <span
+                        className={`provider-status ${
+                          status?.configured ? 'configured' : ''
+                        }`}
+                      >
+                        {status?.configurationError
+                          ? 'Needs attention'
+                          : status?.configured
+                            ? 'Configured'
+                            : 'Not configured'}
+                      </span>
+                    </div>
+                    {status?.configurationError && (
+                      <p className="provider-error">
+                        {status.configurationError}
+                      </p>
+                    )}
+                    {provider.id === 'local' ? (
+                      <>
+                        <label className="provider-field">
+                          Model identifier
+                          <input
+                            value={localModelDraft}
+                            onChange={(event) =>
+                              setLocalModelDraft(event.target.value)
+                            }
+                            maxLength={128}
+                            placeholder="e.g. qwen2.5-coder:7b"
+                            autoComplete="off"
+                          />
+                        </label>
+                        <label className="provider-field">
+                          Local API base URL
+                          <input
+                            value={localEndpointDraft}
+                            onChange={(event) =>
+                              setLocalEndpointDraft(event.target.value)
+                            }
+                            maxLength={256}
+                            placeholder="http://127.0.0.1:11434/v1"
+                            autoComplete="url"
+                            spellCheck={false}
+                          />
+                          <small>
+                            HTTP loopback only. Use a literal 127.x.x.x or
+                            [::1] address and the /v1 path.
+                          </small>
+                        </label>
+                        <p className="provider-credential-status">
+                          No cloud API key required
+                        </p>
+                        <button
+                          className="primary-button"
+                          onClick={() => void saveLocalProvider()}
+                          disabled={
+                            !window.workspaceApi ||
+                            !localEndpointDraft ||
+                            !localModelDraft ||
+                            busy
+                          }
+                        >
+                          {providerBusy === 'local'
+                            ? 'Saving…'
+                            : 'Save local model'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <p className="provider-credential-status">
+                          API key:{' '}
+                          {status?.credentialStatus === 'saved'
+                            ? 'Saved'
+                            : status?.credentialStatus === 'unavailable'
+                              ? 'Status unavailable'
+                              : 'Not saved'}
+                        </p>
+                        <label className="provider-field">
+                          Supported model
+                          <select
+                            value={model}
+                            onChange={(event) =>
+                              setProviderModelDrafts((current) => ({
+                                ...current,
+                                [provider.id]: event.target.value,
+                              }))
+                            }
+                          >
+                            {status?.models.map((supportedModel) => (
+                              <option
+                                key={supportedModel}
+                                value={supportedModel}
+                              >
+                                {supportedModel}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          className="secondary-button"
+                          onClick={() =>
+                            void saveProviderModel(
+                              provider.id as Exclude<AIProvider, 'local'>,
+                            )
+                          }
+                          disabled={!window.workspaceApi || !model || busy}
+                        >
+                          Save model
+                        </button>
+                        <label className="provider-field">
+                          API key
+                          <input
+                            ref={(element) => {
+                              providerKeyInputRefs.current[
+                                provider.id as Exclude<AIProvider, 'local'>
+                              ] = element
+                            }}
+                            type="password"
+                            autoComplete="new-password"
+                            spellCheck={false}
+                            placeholder="Enter a new key; saved keys are never displayed"
+                            maxLength={4096}
+                          />
+                        </label>
+                        <div className="provider-actions">
+                          <button
+                            className="primary-button"
+                            onClick={() =>
+                              void saveProviderCredential(
+                                provider.id as Exclude<AIProvider, 'local'>,
+                              )
+                            }
+                            disabled={!window.workspaceApi || busy}
+                          >
+                            {providerBusy === provider.id
+                              ? 'Saving…'
+                              : 'Save key'}
+                          </button>
+                          <button
+                            className="secondary-button"
+                            onClick={() =>
+                              void removeProviderCredential(
+                                provider.id as Exclude<AIProvider, 'local'>,
+                              )
+                            }
+                            disabled={
+                              !window.workspaceApi ||
+                              !status?.credentialSaved ||
+                              busy
+                            }
+                          >
+                            Remove key
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    <div className="provider-test-row">
+                      <button
+                        className="secondary-button"
+                        onClick={() =>
+                          void testProviderConnection(provider.id)
+                        }
+                        disabled={
+                          !window.workspaceApi ||
+                          !status?.configured ||
+                          (status.credentialRequired &&
+                            !status.credentialSaved) ||
+                          busy
+                        }
+                      >
+                        {providerBusy === `test-${provider.id}`
+                          ? 'Testing…'
+                          : 'Test connection'}
+                      </button>
+                      {connection && (
+                        <span
+                          className={
+                            connection.success
+                              ? 'provider-success'
+                              : 'provider-error'
+                          }
+                          role="status"
+                        >
+                          {connection.message}
+                        </span>
+                      )}
+                      {!connection && (
+                        <span className="provider-muted">
+                          Not tested this session
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        ) : (
+          <section className="chat-page">
+            <div className="chat-project-heading">
+              <div>
+                <p className="eyebrow">Shared project context</p>
+                <h2>{selectedProject?.name ?? 'Select a project'}</h2>
+                <p>
+                  Chat uses the same project context for every role. AI
+                  responses are untrusted and never run code or tools.
+                </p>
+              </div>
+              <button
+                className="secondary-button"
+                onClick={() => setActiveView('providers')}
+              >
+                Provider settings
+              </button>
+            </div>
+
+            {!window.workspaceApi && (
+              <div className="error-banner" role="status">
+                Integrated AI chat is available in the Windows desktop app.
+              </div>
+            )}
+            <div className="chat-toolbar">
+              <label>
+                Provider
+                <select
+                  value={chatProvider}
+                  disabled={chatRunning}
+                  onChange={(event) => {
+                    const provider = event.target.value as AIProvider
+                    setChatProvider(provider)
+                    const status = providerStatuses.find(
+                      (item) => item.provider === provider,
+                    )
+                    setChatModel(
+                      status?.model ?? status?.models[0] ?? '',
+                    )
+                    setChatError('')
+                  }}
+                >
+                  {AI_PROVIDERS.map((provider) => (
+                    <option key={provider.id} value={provider.id}>
+                      {provider.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Model
+                {chatProvider === 'local' ? (
+                  <input
+                    value={effectiveChatModel}
+                    readOnly
+                    disabled={chatRunning}
+                    placeholder="Configure a local model first"
+                  />
+                ) : (
+                  <select
+                    value={effectiveChatModel}
+                    disabled={chatRunning}
+                    onChange={(event) => setChatModel(event.target.value)}
+                  >
+                    {(
+                      providerStatuses.find(
+                        (item) => item.provider === chatProvider,
+                      )?.models ?? []
+                    ).map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </label>
+              <label>
+                Agent role
+                <select
+                  value={chatRole}
+                  disabled={chatRunning}
+                  onChange={(event) =>
+                    setChatRole(event.target.value as AgentRole)
+                  }
+                >
+                  {AGENT_ROLES.map((role) => (
+                    <option key={role.id} value={role.id}>
+                      {role.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="chat-transcript" aria-live="polite">
+              {loadingChatHistory ? (
+                <p className="chat-empty">Loading conversation…</p>
+              ) : chatMessages.length === 0 ? (
+                <div className="chat-empty">
+                  <span aria-hidden="true">✳</span>
+                  <strong>Start with your project</strong>
+                  <p>
+                    Ask a question or choose a role to plan, code, test,
+                    debug, review, document, or work on DevOps.
+                  </p>
+                </div>
+              ) : (
+                chatMessages.map((message) => (
+                  <article
+                    className={`chat-message ${message.role}`}
+                    key={message.id}
+                  >
+                    <div className="chat-message-heading">
+                      <strong>
+                        {message.role === 'user' ? 'You' : 'AI assistant'}
+                      </strong>
+                      {message.provider && message.model && (
+                        <span>
+                          {message.provider} · {message.model}
+                        </span>
+                      )}
+                    </div>
+                    <p role={message.status === 'error' ? 'alert' : undefined}>
+                      {message.content ||
+                        (message.status === 'streaming'
+                          ? 'Thinking…'
+                          : '')}
+                    </p>
+                    {message.status === 'streaming' && (
+                      <span className="chat-streaming" role="status">
+                        Streaming response…
+                      </span>
+                    )}
+                    {message.status === 'cancelled' && (
+                      <span className="chat-streaming">Response cancelled.</span>
+                    )}
+                  </article>
+                ))
+              )}
+            </div>
+            {chatError && (
+              <p className="provider-error" role="alert">
+                {chatError}
+              </p>
+            )}
+            <form
+              className="chat-composer"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void sendChatMessage()
+              }}
+            >
+              <label htmlFor="chat-message">Message</label>
+              <textarea
+                id="chat-message"
+                value={chatInput}
+                onChange={(event) => setChatInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    (event.ctrlKey || event.metaKey) &&
+                    !chatRunning
+                  ) {
+                    event.preventDefault()
+                    void sendChatMessage()
+                  }
+                }}
+                placeholder="Ask about the selected project…"
+                rows={3}
+                disabled={!window.workspaceApi || chatRunning}
+              />
+              <div className="chat-composer-footer">
+                <span>
+                  {AI_PROVIDERS.find(
+                    (provider) => provider.id === chatProvider,
+                  )?.label ?? 'Provider'}{' '}
+                  · {effectiveChatModel || 'Select a model'}
+                </span>
+                {chatRunning ? (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => void cancelAIRequest()}
+                  >
+                    Cancel response
+                  </button>
+                ) : (
+                  <button
+                    className="primary-button"
+                    disabled={
+                      !window.workspaceApi ||
+                      !selectedProject ||
+                      !chatInput.trim() ||
+                      !effectiveChatModel ||
+                      loadingChatHistory
+                    }
+                  >
+                    Send message
+                  </button>
+                )}
+              </div>
+            </form>
           </section>
         )}
       </main>
