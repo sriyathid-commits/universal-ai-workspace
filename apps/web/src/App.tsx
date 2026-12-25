@@ -38,6 +38,22 @@ type ProjectFileEntry = {
   type: 'file' | 'directory'
 }
 
+type TerminalEvent = {
+  runId: string
+  type:
+    | 'output'
+    | 'output-limit'
+    | 'exit'
+    | 'error'
+    | 'timeout'
+    | 'cancelled'
+  stream?: 'stdout' | 'stderr'
+  text?: string
+  code?: number | null
+  signal?: string | null
+  message?: string
+}
+
 type FileTreeNode = {
   name: string
   path: string
@@ -75,6 +91,20 @@ type WorkspaceApi = {
     relativePath: string
     content: string
   }) => Promise<{ path: string; size: number }>
+  startTerminalRun: (request: {
+    runId: string
+    projectId: string
+    command: string
+    cwd?: string
+    timeoutMs?: number
+  }) => Promise<{ runId: string }>
+  cancelTerminalRun: (runId: string) => Promise<{ cancelled: boolean }>
+  cancelProjectTerminalRuns: (
+    projectId: string,
+  ) => Promise<{ cancelled: number }>
+  onTerminalEvent: (
+    callback: (event: TerminalEvent) => void,
+  ) => () => void
 }
 
 type BrowserDirectoryHandle = {
@@ -252,11 +282,17 @@ function App() {
   const [loadingFile, setLoadingFile] = useState(false)
   const [savingFile, setSavingFile] = useState(false)
   const [editorError, setEditorError] = useState('')
+  const [terminalCommand, setTerminalCommand] = useState('')
+  const [terminalOutput, setTerminalOutput] = useState('')
+  const [terminalRunId, setTerminalRunId] = useState('')
+  const [terminalRunning, setTerminalRunning] = useState(false)
+  const [terminalError, setTerminalError] = useState('')
   const [projectName, setProjectName] = useState('')
   const [description, setDescription] = useState('')
   const [framework, setFramework] = useState('React + TypeScript')
   const [projectType, setProjectType] = useState('Web application')
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const terminalRunIdRef = useRef('')
 
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? projects[0]
@@ -332,6 +368,71 @@ function App() {
       cancelled = true
     }
   }, [selectedProject?.id, selectedProject?.rootPath])
+
+  useEffect(() => {
+    if (!window.workspaceApi) return
+
+    const unsubscribe = window.workspaceApi.onTerminalEvent((event) => {
+      if (
+        !terminalRunIdRef.current ||
+        event.runId !== terminalRunIdRef.current
+      ) {
+        return
+      }
+
+      if (event.type === 'output') {
+        setTerminalOutput((current) => current + (event.text ?? ''))
+        return
+      }
+
+      if (event.type === 'output-limit') {
+        setTerminalOutput(
+          (current) =>
+            `${current}\n[Output limit reached]\n`,
+        )
+        return
+      }
+
+      if (event.type === 'exit') {
+        setTerminalRunning(false)
+        terminalRunIdRef.current = ''
+        setTerminalRunId('')
+        setTerminalOutput(
+          (current) =>
+            `${current}\n[Process exited with code ${event.code ?? 0}]\n`,
+        )
+        return
+      }
+
+      setTerminalRunning(false)
+      terminalRunIdRef.current = ''
+      setTerminalRunId('')
+      setTerminalError(
+        event.message ??
+          (event.type === 'cancelled'
+            ? 'Command cancelled.'
+            : 'The terminal command failed.'),
+      )
+    })
+
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    const projectId = selectedProjectId
+    return () => {
+      if (window.workspaceApi) {
+        void window.workspaceApi.cancelProjectTerminalRuns(projectId)
+      }
+      queueMicrotask(() => {
+      setTerminalOutput('')
+      setTerminalRunId('')
+      setTerminalRunning(false)
+      setTerminalError('')
+      terminalRunIdRef.current = ''
+      })
+    }
+  }, [selectedProjectId])
 
   useEffect(() => {
     const handleInstallPrompt = (event: Event) => {
@@ -513,6 +614,64 @@ function App() {
       )
     } finally {
       setSavingFile(false)
+    }
+  }
+
+  const startTerminalRun = async () => {
+    const command = terminalCommand.trim()
+    if (!command) {
+      setTerminalError('Enter a command to run.')
+      return
+    }
+    if (!selectedProject?.rootPath || !window.workspaceApi) return
+
+    setTerminalOutput('')
+    setTerminalError('')
+    setTerminalRunning(true)
+
+    let runId = ''
+    try {
+      runId = crypto.randomUUID()
+      terminalRunIdRef.current = runId
+      setTerminalRunId(runId)
+      const result = await window.workspaceApi.startTerminalRun({
+        runId,
+        projectId: selectedProject.id,
+        command,
+        cwd: '.',
+      })
+      if (result.runId !== runId) {
+        throw new Error('The terminal run ID did not match.')
+      }
+    } catch (error) {
+      console.error('Unable to start terminal command', error)
+      setTerminalRunning(false)
+      if (terminalRunIdRef.current === runId) {
+        terminalRunIdRef.current = ''
+        setTerminalRunId('')
+      }
+      setTerminalError(
+        error instanceof Error
+          ? error.message
+          : 'The terminal command could not start.',
+      )
+    }
+  }
+
+  const cancelTerminalRun = async () => {
+    if (!terminalRunIdRef.current || !window.workspaceApi) return
+
+    try {
+      await window.workspaceApi.cancelTerminalRun(
+        terminalRunIdRef.current,
+      )
+    } catch (error) {
+      console.error('Unable to cancel terminal command', error)
+      setTerminalError(
+        error instanceof Error
+          ? error.message
+          : 'The terminal command could not be cancelled.',
+      )
     }
   }
 
@@ -785,6 +944,7 @@ function App() {
                 ) : (
                   <p className="editor-message">No project files found.</p>
                 )}
+
               </aside>
               <div className="code-editor">
                 <div className="code-editor-toolbar">
@@ -806,6 +966,59 @@ function App() {
                 />
               </div>
             </div>
+            {selectedProject?.rootPath && window.workspaceApi && (
+              <section className="terminal-panel">
+                <div className="terminal-heading">
+                  <div>
+                    <p className="eyebrow">Local terminal</p>
+                    <h2>Run project commands</h2>
+                  </div>
+                  {terminalRunId && (
+                    <span className="terminal-run-id">
+                      Run {terminalRunId.slice(0, 8)}
+                    </span>
+                  )}
+                </div>
+                <div className="terminal-command-row">
+                  <input
+                    value={terminalCommand}
+                    onChange={(event) =>
+                      setTerminalCommand(event.target.value)
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !terminalRunning) {
+                        void startTerminalRun()
+                      }
+                    }}
+                    placeholder="npm run build"
+                    disabled={terminalRunning}
+                  />
+                  {terminalRunning ? (
+                    <button
+                      className="secondary-button"
+                      onClick={cancelTerminalRun}
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      className="primary-button"
+                      onClick={startTerminalRun}
+                    >
+                      Run
+                    </button>
+                  )}
+                </div>
+                {terminalError && (
+                  <p className="terminal-error" role="alert">
+                    {terminalError}
+                  </p>
+                )}
+                <pre className="terminal-output" aria-live="polite">
+                  {terminalOutput || 'Terminal output will appear here.'}
+                </pre>
+              </section>
+            )}
           </section>
         )}
       </main>

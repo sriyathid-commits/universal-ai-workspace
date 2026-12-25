@@ -15,10 +15,15 @@ const {
   readProjectFile,
   writeProjectFile,
 } = require('./project-files.cjs')
+const { TerminalRunManager } = require('./terminal-manager.cjs')
+const {
+  requiresProjectApproval,
+} = require('./terminal-runner.cjs')
 
 let workspaceStore
 let mainWindow
 let allowedRendererUrl
+let terminalManager
 
 function projectTypeKey(projectType) {
   const types = {
@@ -184,6 +189,86 @@ async function writeFile(event, request) {
   )
 }
 
+async function startTerminal(event, request) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+
+  if (!request || typeof request !== 'object') {
+    throw new Error('Terminal request details are missing.')
+  }
+  if (
+    typeof request.projectId !== 'string' ||
+    typeof request.command !== 'string' ||
+    typeof request.runId !== 'string'
+  ) {
+    throw new Error('Terminal project ID and command are required.')
+  }
+
+  const project = await workspaceStore.projects.getById(request.projectId)
+  if (!project || typeof project.rootPath !== 'string') {
+    throw new Error('The project root was not found.')
+  }
+
+  let approved = false
+  if (requiresProjectApproval(request.command)) {
+    const response = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Run approved command'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: 'Approve project command',
+      message:
+        'This command may execute project-defined code or external tools.',
+      detail:
+        'Only continue if you trust the project and have reviewed the command.',
+    })
+    if (response.response !== 1) {
+      throw new Error('Command execution requires explicit approval.')
+    }
+    approved = true
+  }
+
+  const runId = terminalManager.start({
+    runId: request.runId,
+    projectId: request.projectId,
+    command: request.command,
+    projectRoot: project.rootPath,
+    cwd: request.cwd ?? '.',
+    timeoutMs: request.timeoutMs,
+    approved,
+  })
+
+  return { runId }
+}
+
+async function cancelTerminal(event, runId) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+  if (typeof runId !== 'string' || runId.length === 0) {
+    throw new Error('A terminal run ID is required.')
+  }
+
+  return { cancelled: terminalManager.cancel(runId) }
+}
+
+async function cancelProjectTerminal(event, projectId) {
+  assertTrustedIpcSender(event, {
+    mainWebContentsId: mainWindow?.webContents.id,
+    allowedRendererUrl,
+  })
+  if (typeof projectId !== 'string' || projectId.length === 0) {
+    throw new Error('A project ID is required.')
+  }
+  return {
+    cancelled: terminalManager.cancelProject(projectId),
+  }
+}
+
 function webEntry() {
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'web', 'index.html')
@@ -245,6 +330,12 @@ app.whenReady().then(async () => {
   try {
     const { openDesktopWorkspaceStore } = await import('@universal-ai/storage')
     workspaceStore = openDesktopWorkspaceStore(app.getPath('userData'))
+    terminalManager = new TerminalRunManager({
+      onEvent: (event) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return
+        mainWindow.webContents.send('workspace:terminal-event', event)
+      },
+    })
   } catch (error) {
     console.error('Unable to initialize the workspace database', error)
     dialog.showErrorBox(
@@ -261,6 +352,12 @@ app.whenReady().then(async () => {
     ipcMain.handle('workspace:list-project-files', listFiles)
     ipcMain.handle('workspace:read-project-file', readFile)
     ipcMain.handle('workspace:write-project-file', writeFile)
+    ipcMain.handle('workspace:start-terminal-run', startTerminal)
+    ipcMain.handle('workspace:cancel-terminal-run', cancelTerminal)
+    ipcMain.handle(
+      'workspace:cancel-project-terminal-runs',
+      cancelProjectTerminal,
+    )
     createWindow()
 
     app.on('activate', () => {
@@ -278,6 +375,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   try {
+    terminalManager?.stopAll()
     workspaceStore?.close()
   } catch (error) {
     console.error('Unable to close the workspace database', error)

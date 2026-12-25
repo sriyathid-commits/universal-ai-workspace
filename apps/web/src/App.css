@@ -462,6 +462,77 @@ main {
   opacity: 0.55;
 }
 
+.terminal-panel {
+  margin-top: 42px;
+  padding: 28px;
+  border: 1px solid #1d2636;
+  border-radius: 18px;
+  background: #0e1420;
+}
+
+.terminal-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.terminal-heading h2 {
+  margin: 6px 0 0;
+  font-size: 26px;
+  letter-spacing: -0.035em;
+}
+
+.terminal-run-id {
+  color: #75819a;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+}
+
+.terminal-command-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.terminal-command-row input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid #293348;
+  border-radius: 10px;
+  background: #090d14;
+  color: #eef2ff;
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+
+.terminal-command-row input:disabled {
+  color: #657087;
+}
+
+.terminal-error {
+  margin: 0 0 12px;
+  color: #ffaaaa;
+  font-size: 13px;
+}
+
+.terminal-output {
+  min-height: 240px;
+  max-height: 420px;
+  overflow: auto;
+  margin: 0;
+  padding: 18px;
+  border: 1px solid #263145;
+  border-radius: 12px;
+  background: #080b12;
+  color: #cbd4e5;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
 .workspace-summary p:not(.eyebrow) {
   max-width: 640px;
   color: #8995ab;

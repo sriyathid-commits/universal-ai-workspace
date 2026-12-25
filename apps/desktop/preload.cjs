@@ -79,6 +79,18 @@ const { contextBridge, ipcRenderer } = require('electron')
  * }} ProjectFileReadResult
  */
 
+/**
+ * @typedef {{
+ *   runId: string,
+ *   type: 'output' | 'output-limit' | 'exit' | 'error' | 'timeout' | 'cancelled',
+ *   stream?: 'stdout' | 'stderr',
+ *   text?: string,
+ *   code?: number | null,
+ *   signal?: string | null,
+ *   message?: string
+ * }} TerminalEvent
+ */
+
 const workspaceApi = Object.freeze({
   /**
    * @param {CreateProjectRequest} project
@@ -108,6 +120,43 @@ const workspaceApi = Object.freeze({
    */
   writeProjectFile: (request) =>
     ipcRenderer.invoke('workspace:write-project-file', request),
+  /**
+   * @param {{
+   *   runId: string,
+   *   projectId: string,
+   *   command: string,
+   *   cwd?: string,
+   *   timeoutMs?: number
+   * }} request
+   * @returns {Promise<{ runId: string }>}
+   */
+  startTerminalRun: (request) =>
+    ipcRenderer.invoke('workspace:start-terminal-run', request),
+  /**
+   * @param {string} runId
+   * @returns {Promise<{ cancelled: boolean }>}
+   */
+  cancelTerminalRun: (runId) =>
+    ipcRenderer.invoke('workspace:cancel-terminal-run', runId),
+  /**
+   * @param {string} projectId
+   * @returns {Promise<{ cancelled: number }>}
+   */
+  cancelProjectTerminalRuns: (projectId) =>
+    ipcRenderer.invoke(
+      'workspace:cancel-project-terminal-runs',
+      projectId,
+    ),
+  /**
+   * @param {(event: TerminalEvent) => void} callback
+   * @returns {() => void}
+   */
+  onTerminalEvent: (callback) => {
+    const listener = (_event, terminalEvent) => callback(terminalEvent)
+    ipcRenderer.on('workspace:terminal-event', listener)
+    return () =>
+      ipcRenderer.removeListener('workspace:terminal-event', listener)
+  },
 })
 
 contextBridge.exposeInMainWorld('workspaceApi', workspaceApi)
