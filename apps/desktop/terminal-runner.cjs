@@ -273,6 +273,42 @@ function findNpmCli(candidatesOverride) {
   throw new Error('A trusted npm CLI could not be found.')
 }
 
+function findTrustedScriptShell(candidatesOverride) {
+  const candidates =
+    candidatesOverride ??
+    (process.platform === 'win32'
+      ? [
+          'C:\\Windows\\System32\\cmd.exe',
+          'C:\\Windows\\Sysnative\\cmd.exe',
+        ]
+      : ['/bin/sh', '/usr/bin/sh', '/bin/bash', '/usr/bin/bash'])
+  const expectedNames =
+    process.platform === 'win32'
+      ? new Set(['cmd.exe'])
+      : new Set(['sh', 'bash', 'dash'])
+  const trustedRoots =
+    process.platform === 'win32'
+      ? ['C:\\Windows']
+      : ['/usr', '/bin']
+
+  for (const candidate of candidates) {
+    try {
+      const canonical = fs.realpathSync(candidate)
+      if (
+        fs.statSync(canonical).isFile() &&
+        expectedNames.has(path.basename(canonical).toLowerCase()) &&
+        trustedRoots.some((root) => isWithinRoot(root, canonical))
+      ) {
+        return canonical
+      }
+    } catch {
+      // Continue to the next trusted candidate.
+    }
+  }
+
+  throw new Error('A trusted project-script shell could not be found.')
+}
+
 function requiresProjectApproval(command) {
   const tokens = parseCommand(command)
   const commandName = tokens[0].toLowerCase()
@@ -427,8 +463,23 @@ function validateNpmArguments(args) {
   }
 }
 
-function prepareNpmArguments(args, approved) {
+function prepareNpmArguments(
+  args,
+  approved,
+  suppressLifecycleScripts = false,
+  projectRoot,
+) {
   const subcommand = args[0]?.toLowerCase()
+  if (
+    suppressLifecycleScripts &&
+    (subcommand !== 'run' ||
+      args.length !== 2 ||
+      (args[1] !== 'build' && args[1] !== 'test'))
+  ) {
+    throw new Error(
+      'Lifecycle suppression is only available for the fixed build and test operations.',
+    )
+  }
 
   if (subcommand === 'install' || subcommand === 'ci') {
     const normalized = args.map((arg) => arg.toLowerCase())
@@ -458,6 +509,17 @@ function prepareNpmArguments(args, approved) {
       throw new Error(
         'Project-defined scripts require explicit user approval.',
       )
+    }
+    if (suppressLifecycleScripts) {
+      return [
+        '--ignore-scripts',
+        `--script-shell=${findTrustedScriptShell()}`,
+        '--node-options=',
+        '--onload-script=',
+        `--prefix=${validateCwd('.', projectRoot)}`,
+        '--workspaces=false',
+        ...args,
+      ]
     }
   }
 
@@ -555,15 +617,26 @@ function prepareCommandArguments(
   args,
   projectRoot,
   approved,
+  suppressNpmLifecycleScripts = false,
 ) {
   const normalized = commandName.toLowerCase()
+  if (suppressNpmLifecycleScripts && normalized !== 'npm') {
+    throw new Error(
+      'Lifecycle suppression is only supported for npm build and test operations.',
+    )
+  }
   validateArguments(normalized, args, projectRoot, approved)
 
   if (normalized === 'npm') {
     return {
       args: [
         findNpmCli(),
-        ...prepareNpmArguments(args, approved),
+        ...prepareNpmArguments(
+          args,
+          approved,
+          suppressNpmLifecycleScripts,
+          projectRoot,
+        ),
       ],
       cleanup: () => {},
     }
@@ -764,6 +837,7 @@ function runCommand(options) {
     tokens.slice(1),
     options.projectRoot,
     options.approved,
+    options.suppressNpmLifecycleScripts === true,
   )
   const args = prepared.args
   const cwd = validateCwd(options.cwd, options.projectRoot)
@@ -888,6 +962,7 @@ module.exports = {
   parseCommand,
   findTrustedExecutable,
   findNpmCli,
+  findTrustedScriptShell,
   findTrustedTaskkillExecutable,
   requiresProjectApproval,
   prepareCommandArguments,

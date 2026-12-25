@@ -54,6 +54,35 @@ type TerminalEvent = {
   message?: string
 }
 
+type BuildTestOperation = 'build' | 'test'
+
+type BuildTestAvailability = {
+  supported: boolean
+  reason?: string
+  operations: Record<
+    BuildTestOperation,
+    { available: boolean; script?: BuildTestOperation; reason?: string }
+  >
+}
+
+type BuildTestStatus =
+  | 'waiting-for-approval'
+  | 'running'
+  | 'passed'
+  | 'failed'
+  | 'cancelled'
+  | 'timed-out'
+
+type BuildTestRun = {
+  projectId: string
+  operation: BuildTestOperation
+  status: BuildTestStatus
+  runId?: string
+  output: string
+  message?: string
+  exitCode?: number | null
+}
+
 type FileTreeNode = {
   name: string
   path: string
@@ -91,6 +120,19 @@ type WorkspaceApi = {
     relativePath: string
     content: string
   }) => Promise<{ path: string; size: number }>
+  getBuildTestOperations: (request: {
+    projectId: string
+  }) => Promise<BuildTestAvailability>
+  runBuildTest: (request: {
+    projectId: string
+    operation: BuildTestOperation
+  }) => Promise<
+    | { runId: string; cancelled: false }
+    | {
+        cancelled: true
+        reason: 'approval-declined' | 'project-changed'
+      }
+  >
   startTerminalRun: (request: {
     runId: string
     projectId: string
@@ -267,6 +309,7 @@ function App() {
   const [selectedProjectId, setSelectedProjectId] = useState(
     restored.projects[0]?.id ?? '',
   )
+  const selectedProjectIdRef = useRef(selectedProjectId)
   const [storageError, setStorageError] = useState(restored.error)
   const [appError, setAppError] = useState('')
   const [installPrompt, setInstallPrompt] =
@@ -287,18 +330,226 @@ function App() {
   const [terminalRunId, setTerminalRunId] = useState('')
   const [terminalRunning, setTerminalRunning] = useState(false)
   const [terminalError, setTerminalError] = useState('')
+  const [buildTestAvailability, setBuildTestAvailability] =
+    useState<BuildTestAvailability | null>(null)
+  const [loadingBuildTestOptions, setLoadingBuildTestOptions] =
+    useState(false)
+  const [buildTestError, setBuildTestError] = useState('')
+  const [buildTestRun, setBuildTestRun] =
+    useState<BuildTestRun | null>(null)
   const [projectName, setProjectName] = useState('')
   const [description, setDescription] = useState('')
   const [framework, setFramework] = useState('React + TypeScript')
   const [projectType, setProjectType] = useState('Web application')
   const folderInputRef = useRef<HTMLInputElement>(null)
   const terminalRunIdRef = useRef('')
+  const buildTestRunRef = useRef<BuildTestRun | null>(null)
+  const buildTestPendingRef = useRef(false)
+  const pendingBuildTestEventsRef = useRef(
+    new Map<string, TerminalEvent[]>(),
+  )
 
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? projects[0]
 
   const fileTree = buildFileTree(projectFiles)
   const fileIsDirty = fileContent !== savedFileContent
+  const buildTestActive =
+    buildTestRun?.status === 'waiting-for-approval' ||
+    buildTestRun?.status === 'running'
+
+  const storeBuildTestRun = (run: BuildTestRun | null) => {
+    buildTestRunRef.current = run
+    setBuildTestRun(run)
+  }
+
+  const applyBuildTestEvent = (event: TerminalEvent): boolean => {
+    const current = buildTestRunRef.current
+    if (!current || current.runId !== event.runId) return false
+
+    if (event.type === 'output') {
+      storeBuildTestRun({
+        ...current,
+        output: current.output + (event.text ?? ''),
+      })
+      return true
+    }
+    if (event.type === 'output-limit') {
+      storeBuildTestRun({
+        ...current,
+        output: `${current.output}\n[Output limit reached]\n`,
+      })
+      return true
+    }
+    if (event.type === 'exit') {
+      storeBuildTestRun({
+        ...current,
+        status: event.code === 0 ? 'passed' : 'failed',
+        exitCode: event.code,
+        message:
+          event.code === 0
+            ? `${current.operation === 'build' ? 'Build' : 'Test'} operation passed.`
+            : `Process exited with code ${event.code ?? 'unknown'}.`,
+      })
+      return true
+    }
+    if (event.type === 'timeout') {
+      storeBuildTestRun({
+        ...current,
+        status: 'timed-out',
+        message: event.message ?? 'The operation timed out.',
+      })
+      return true
+    }
+    if (event.type === 'cancelled') {
+      storeBuildTestRun({
+        ...current,
+        status: 'cancelled',
+        message: event.message ?? 'The operation was cancelled.',
+      })
+      return true
+    }
+
+    storeBuildTestRun({
+      ...current,
+      status: 'failed',
+      message: event.message ?? 'The operation failed to start.',
+    })
+    return true
+  }
+
+  const refreshBuildTestOptions = async (
+    projectId: string,
+  ): Promise<void> => {
+    if (!window.workspaceApi) {
+      setBuildTestAvailability(null)
+      return
+    }
+    setLoadingBuildTestOptions(true)
+    setBuildTestError('')
+    try {
+      const result = await window.workspaceApi.getBuildTestOperations({
+        projectId,
+      })
+      if (selectedProjectIdRef.current === projectId) {
+        setBuildTestAvailability(result)
+      }
+    } catch (error) {
+      console.error('Unable to discover build and test operations', error)
+      if (selectedProjectIdRef.current === projectId) {
+        setBuildTestAvailability(null)
+        setBuildTestError(
+          error instanceof Error
+            ? error.message
+            : 'Build and test operations could not be discovered.',
+        )
+      }
+    } finally {
+      if (selectedProjectIdRef.current === projectId) {
+        setLoadingBuildTestOptions(false)
+      }
+    }
+  }
+
+  const startBuildTest = async (
+    operation: BuildTestOperation,
+  ): Promise<void> => {
+    if (
+      !selectedProject?.rootPath ||
+      !window.workspaceApi ||
+      terminalRunIdRef.current ||
+      buildTestPendingRef.current ||
+      buildTestRunRef.current?.status === 'running' ||
+      buildTestRunRef.current?.status === 'waiting-for-approval'
+    ) {
+      return
+    }
+    if (!buildTestAvailability?.operations[operation].available) {
+      setBuildTestError(
+        buildTestAvailability?.operations[operation].reason ??
+          'This operation is unavailable for the selected project.',
+      )
+      return
+    }
+
+    const initialRun: BuildTestRun = {
+      projectId: selectedProject.id,
+      operation,
+      status: 'waiting-for-approval',
+      output: '',
+    }
+    buildTestPendingRef.current = true
+    pendingBuildTestEventsRef.current.clear()
+    setBuildTestError('')
+    storeBuildTestRun(initialRun)
+
+    try {
+      const result = await window.workspaceApi.runBuildTest({
+        projectId: selectedProject.id,
+        operation,
+      })
+      if (selectedProjectIdRef.current !== initialRun.projectId) {
+        buildTestPendingRef.current = false
+        pendingBuildTestEventsRef.current.clear()
+        return
+      }
+      buildTestPendingRef.current = false
+
+      if (result.cancelled) {
+        pendingBuildTestEventsRef.current.clear()
+        storeBuildTestRun({
+          ...initialRun,
+          status: 'cancelled',
+          message:
+            result.reason === 'project-changed'
+              ? 'The project changed; nothing was run.'
+              : 'Approval was declined; nothing was run.',
+        })
+        return
+      }
+
+      storeBuildTestRun({
+        ...initialRun,
+        runId: result.runId,
+        status: 'running',
+      })
+      const pendingEvents =
+        pendingBuildTestEventsRef.current.get(result.runId) ?? []
+      pendingBuildTestEventsRef.current.clear()
+      for (const event of pendingEvents) applyBuildTestEvent(event)
+    } catch (error) {
+      buildTestPendingRef.current = false
+      pendingBuildTestEventsRef.current.clear()
+      if (selectedProjectIdRef.current !== initialRun.projectId) return
+      console.error('Unable to run project build or test', error)
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'The project operation could not be started.'
+      storeBuildTestRun({
+        ...initialRun,
+        status: 'failed',
+        message,
+      })
+      setBuildTestError(message)
+      await refreshBuildTestOptions(selectedProject.id)
+    }
+  }
+
+  const cancelBuildTest = async (): Promise<void> => {
+    const run = buildTestRunRef.current
+    if (!run?.runId || !window.workspaceApi) return
+    try {
+      await window.workspaceApi.cancelTerminalRun(run.runId)
+    } catch (error) {
+      console.error('Unable to cancel build or test operation', error)
+      setBuildTestError(
+        error instanceof Error
+          ? error.message
+          : 'The operation could not be cancelled.',
+      )
+    }
+  }
 
   useEffect(() => {
     folderInputRef.current?.setAttribute('webkitdirectory', '')
@@ -370,9 +621,67 @@ function App() {
   }, [selectedProject?.id, selectedProject?.rootPath])
 
   useEffect(() => {
+    let cancelled = false
+
+    if (!selectedProject?.rootPath || !window.workspaceApi) {
+      queueMicrotask(() => {
+        if (cancelled) return
+        setBuildTestAvailability(null)
+        setBuildTestError('')
+        setLoadingBuildTestOptions(false)
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+
+    queueMicrotask(() => {
+      if (cancelled) return
+      setBuildTestAvailability(null)
+      setBuildTestError('')
+      setLoadingBuildTestOptions(true)
+    })
+    window.workspaceApi
+      .getBuildTestOperations({ projectId: selectedProject.id })
+      .then((result) => {
+        if (!cancelled) setBuildTestAvailability(result)
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        console.error('Unable to discover build and test operations', error)
+        setBuildTestAvailability(null)
+        setBuildTestError(
+          error instanceof Error
+            ? error.message
+            : 'Build and test operations could not be discovered.',
+        )
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingBuildTestOptions(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedProject?.id, selectedProject?.rootPath])
+
+  useEffect(() => {
     if (!window.workspaceApi) return
 
     const unsubscribe = window.workspaceApi.onTerminalEvent((event) => {
+      if (applyBuildTestEvent(event)) return
+
+      if (
+        buildTestPendingRef.current &&
+        terminalRunIdRef.current !== event.runId
+      ) {
+        const pending =
+          pendingBuildTestEventsRef.current.get(event.runId) ?? []
+        pending.push(event)
+        pendingBuildTestEventsRef.current.set(event.runId, pending)
+        return
+      }
+
       if (
         !terminalRunIdRef.current ||
         event.runId !== terminalRunIdRef.current
@@ -420,16 +729,23 @@ function App() {
 
   useEffect(() => {
     const projectId = selectedProjectId
+    selectedProjectIdRef.current = selectedProjectId
+    buildTestRunRef.current = null
+    buildTestPendingRef.current = false
+    pendingBuildTestEventsRef.current.clear()
+    terminalRunIdRef.current = ''
     return () => {
       if (window.workspaceApi) {
         void window.workspaceApi.cancelProjectTerminalRuns(projectId)
       }
       queueMicrotask(() => {
-      setTerminalOutput('')
-      setTerminalRunId('')
-      setTerminalRunning(false)
-      setTerminalError('')
-      terminalRunIdRef.current = ''
+        setTerminalOutput('')
+        setTerminalRunId('')
+        setTerminalRunning(false)
+        setTerminalError('')
+        setBuildTestRun(null)
+        setBuildTestAvailability(null)
+        setBuildTestError('')
       })
     }
   }, [selectedProjectId])
@@ -605,6 +921,9 @@ function App() {
         content: fileContent,
       })
       setSavedFileContent(fileContent)
+      if (selectedFilePath === 'package.json') {
+        await refreshBuildTestOptions(selectedProject.id)
+      }
     } catch (error) {
       console.error('Unable to save project file', error)
       setEditorError(
@@ -618,6 +937,13 @@ function App() {
   }
 
   const startTerminalRun = async () => {
+    if (
+      buildTestPendingRef.current ||
+      buildTestRunRef.current?.status === 'running' ||
+      buildTestRunRef.current?.status === 'waiting-for-approval'
+    ) {
+      return
+    }
     const command = terminalCommand.trim()
     if (!command) {
       setTerminalError('Enter a command to run.')
@@ -979,6 +1305,129 @@ function App() {
                     </span>
                   )}
                 </div>
+                <section
+                  className="build-test-controls"
+                  aria-label="Build and test operations"
+                >
+                  <div className="build-test-toolbar">
+                    <div>
+                      <h3>Build and test</h3>
+                      <p>
+                        Project scripts require desktop approval and run with
+                        your OS permissions; this is not a sandbox.
+                      </p>
+                    </div>
+                    <button
+                      className="secondary-button"
+                      onClick={() =>
+                        void refreshBuildTestOptions(selectedProject.id)
+                      }
+                      disabled={loadingBuildTestOptions || buildTestActive}
+                    >
+                      {loadingBuildTestOptions ? 'Checking…' : 'Refresh'}
+                    </button>
+                  </div>
+                  <div className="build-test-actions">
+                    {(['build', 'test'] as const).map((operation) => {
+                      const availability =
+                        buildTestAvailability?.operations[operation]
+                      const active =
+                        buildTestRun?.operation === operation &&
+                        buildTestActive
+                      return (
+                        <button
+                          key={operation}
+                          className="secondary-button"
+                          onClick={() => void startBuildTest(operation)}
+                          disabled={
+                            loadingBuildTestOptions ||
+                            !availability?.available ||
+                            terminalRunning ||
+                            buildTestActive
+                          }
+                        >
+                          {active
+                            ? buildTestRun?.status ===
+                              'waiting-for-approval'
+                              ? 'Waiting for approval…'
+                              : `${operation === 'build' ? 'Building' : 'Testing'}…`
+                            : operation === 'build'
+                              ? 'Build'
+                              : 'Test'}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {!loadingBuildTestOptions &&
+                    !buildTestAvailability?.supported &&
+                    (buildTestAvailability?.reason || !buildTestError) && (
+                      <p className="build-test-unavailable">
+                        {buildTestAvailability?.reason ??
+                          'Build and test discovery is unavailable.'}
+                      </p>
+                    )}
+                  {!loadingBuildTestOptions &&
+                    buildTestAvailability?.supported && (
+                      <div className="build-test-availability">
+                        {(['build', 'test'] as const).map((operation) => {
+                          const availability =
+                            buildTestAvailability.operations[operation]
+                          return availability.available ? null : (
+                            <span key={operation}>
+                              {operation === 'build' ? 'Build' : 'Test'}{' '}
+                              unavailable: {availability.reason}
+                            </span>
+                          )
+                        })}
+                      </div>
+                    )}
+                  {buildTestError && (
+                    <p className="terminal-error" role="alert">
+                      {buildTestError}
+                    </p>
+                  )}
+                  {buildTestRun && (
+                    <div className="build-test-result">
+                      <div className="build-test-result-heading">
+                        <strong>
+                          {buildTestRun.operation === 'build'
+                            ? 'Build'
+                            : 'Test'}{' '}
+                          · {buildTestRun.status.replaceAll('-', ' ')}
+                        </strong>
+                        {buildTestRun.runId && (
+                          <span className="terminal-run-id">
+                            Run {buildTestRun.runId.slice(0, 8)}
+                          </span>
+                        )}
+                        {buildTestRun.status === 'running' && (
+                          <button
+                            className="secondary-button"
+                            onClick={() => void cancelBuildTest()}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                      {buildTestRun.message && (
+                        <p
+                          className={
+                            buildTestRun.status === 'passed'
+                              ? 'build-test-success'
+                              : 'build-test-message'
+                          }
+                          role="status"
+                        >
+                          {buildTestRun.message}
+                        </p>
+                      )}
+                      <pre className="terminal-output" aria-live="polite">
+                        {buildTestRun.output ||
+                          'Build and test output will appear here.'}
+                      </pre>
+                    </div>
+                  )}
+                </section>
                 <div className="terminal-command-row">
                   <input
                     value={terminalCommand}
@@ -991,7 +1440,7 @@ function App() {
                       }
                     }}
                     placeholder="npm run build"
-                    disabled={terminalRunning}
+                    disabled={terminalRunning || buildTestActive}
                   />
                   {terminalRunning ? (
                     <button
@@ -1004,6 +1453,7 @@ function App() {
                     <button
                       className="primary-button"
                       onClick={startTerminalRun}
+                      disabled={buildTestActive}
                     >
                       Run
                     </button>

@@ -490,6 +490,68 @@ main {
   font-size: 12px;
 }
 
+.build-test-controls {
+  margin-bottom: 20px;
+  padding: 18px;
+  border: 1px solid #263145;
+  border-radius: 12px;
+  background: #0a101a;
+}
+
+.build-test-toolbar,
+.build-test-result-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.build-test-toolbar h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.build-test-toolbar p,
+.build-test-unavailable,
+.build-test-availability,
+.build-test-message,
+.build-test-success {
+  margin: 6px 0 0;
+  color: #9aa5bb;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.build-test-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.build-test-availability {
+  display: grid;
+  gap: 4px;
+}
+
+.build-test-unavailable,
+.build-test-message {
+  color: #ffaaaa;
+}
+
+.build-test-success {
+  color: #68e8ba;
+}
+
+.build-test-result {
+  margin-top: 16px;
+}
+
+.build-test-result .terminal-output {
+  min-height: 100px;
+  max-height: 300px;
+  margin-top: 10px;
+}
+
 .terminal-command-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

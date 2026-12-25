@@ -123,6 +123,59 @@ test('enforces concurrent run limit', async (t) => {
   await waitForActiveCount(manager, 0)
 })
 
+test('removes timed-out runs from the manager', async (t) => {
+  const root = await temporaryProject(t)
+  await write(root, 'script.js', 'setTimeout(() => {}, 5000)')
+  const events = []
+  const manager = new TerminalRunManager({
+    onEvent: (event) => events.push(event),
+  })
+
+  const runId = manager.start({
+    projectId: 'project-1',
+    command: 'node script.js',
+    projectRoot: root,
+    cwd: '.',
+    timeoutMs: 50,
+    approved: true,
+  })
+
+  assert.equal(manager.activeCount, 1)
+  await waitForEvent(events, 'timeout', runId)
+  assert.equal(manager.activeCount, 0)
+})
+
+test('stopAll cancels active runs and removes their records', async (t) => {
+  const root = await temporaryProject(t)
+  await write(root, 'script.js', 'setTimeout(() => {}, 5000)')
+  const events = []
+  const manager = new TerminalRunManager({
+    onEvent: (event) => events.push(event),
+  })
+  const runIds = [
+    manager.start({
+      projectId: 'project-1',
+      command: 'node script.js',
+      projectRoot: root,
+      cwd: '.',
+      approved: true,
+    }),
+    manager.start({
+      projectId: 'project-2',
+      command: 'node script.js',
+      projectRoot: root,
+      cwd: '.',
+      approved: true,
+    }),
+  ]
+
+  manager.stopAll()
+  for (const runId of runIds) {
+    await waitForEvent(events, 'cancelled', runId)
+  }
+  assert.equal(manager.activeCount, 0)
+})
+
 test('rejects duplicate run IDs', async (t) => {
   const root = await temporaryProject(t)
   await write(root, 'script.js', 'setTimeout(() => {}, 5000)')

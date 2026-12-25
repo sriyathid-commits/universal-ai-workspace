@@ -11,6 +11,7 @@ const {
   resolveExecutable,
   findTrustedExecutable,
   findNpmCli,
+  findTrustedScriptShell,
   findTrustedTaskkillExecutable,
   requiresProjectApproval,
   runCommand,
@@ -31,6 +32,29 @@ async function write(root, relativePath, content) {
   const filePath = path.join(root, relativePath)
   await fs.mkdir(path.dirname(filePath), { recursive: true })
   await fs.writeFile(filePath, content, 'utf8')
+}
+
+function waitForTerminalEvent(events, runId, timeoutMs = 15_000) {
+  return new Promise((resolve, reject) => {
+    const interval = setInterval(() => {
+      const event = events.find(
+        (candidate) =>
+          candidate.runId === runId &&
+          ['exit', 'error', 'cancelled', 'timeout'].includes(
+            candidate.type,
+          ),
+      )
+      if (event) {
+        clearInterval(interval)
+        clearTimeout(timeout)
+        resolve(event)
+      }
+    }, 10)
+    const timeout = setTimeout(() => {
+      clearInterval(interval)
+      reject(new Error('The terminal process did not complete in time.'))
+    }, timeoutMs)
+  })
 }
 
 test('parses quoted command arguments', () => {
@@ -290,6 +314,160 @@ test('suppresses npm lifecycle scripts and requires approval', async (t) => {
       ),
     /not allowed/,
   )
+})
+
+test('build and test use fixed npm arguments and trusted executable paths', async (t) => {
+  const root = await temporaryProject(t)
+  const prepared = prepareCommandArguments(
+    'npm',
+    ['run', 'build'],
+    root,
+    true,
+    true,
+  )
+
+  assert.equal(path.isAbsolute(resolveExecutable('npm')), true)
+  assert.equal(prepared.args[0], findNpmCli())
+  assert.equal(path.isAbsolute(prepared.args[0]), true)
+  assert.deepEqual(prepared.args.slice(-8), [
+    '--ignore-scripts',
+    `--script-shell=${findTrustedScriptShell()}`,
+    '--node-options=',
+    '--onload-script=',
+    `--prefix=${root}`,
+    '--workspaces=false',
+    'run',
+    'build',
+  ])
+  assert.throws(
+    () =>
+      prepareCommandArguments(
+        'npm',
+        ['run', 'lint'],
+        root,
+        true,
+        true,
+      ),
+    /fixed build and test operations/,
+  )
+  assert.throws(
+    () =>
+      prepareCommandArguments(
+        'npm',
+        ['install'],
+        root,
+        true,
+        true,
+      ),
+    /fixed build and test operations/,
+  )
+
+  const source = await fs.readFile(
+    path.join(__dirname, '..', 'terminal-runner.cjs'),
+    'utf8',
+  )
+  assert.match(source, /spawn\(executable,\s*args,\s*\{[\s\S]*?shell:\s*false/)
+})
+
+test('approved npm build and test suppress hooks and project npm config', async (t) => {
+  const root = await temporaryProject(t)
+  await write(
+    root,
+    'package.json',
+    JSON.stringify({
+      scripts: {
+        prebuild:
+          `node -e "require('fs').writeFileSync('prebuild-marker','ran')"`,
+        build:
+          `node -e "require('fs').writeFileSync('build-marker','ran')"`,
+        pretest:
+          `node -e "require('fs').writeFileSync('pretest-marker','ran')"`,
+        test:
+          `node -e "require('fs').writeFileSync('test-marker','ran')"`,
+      },
+    }),
+  )
+  await write(
+    root,
+    '.npmrc',
+    [
+      'script-shell=__untrusted_project_shell__',
+      'node-options=--require=missing-preload.cjs',
+      'onload-script=./npm-onload.cjs',
+      'prefix=missing-project',
+      'workspaces=true',
+    ].join('\n'),
+  )
+  await write(
+    root,
+    'npm-onload.cjs',
+    `require('fs').writeFileSync('onload-marker', 'ran')`,
+  )
+
+  for (const operation of ['build', 'test']) {
+    const events = []
+    const run = runCommand({
+      command: `npm run ${operation}`,
+      projectRoot: root,
+      cwd: '.',
+      approved: true,
+      suppressNpmLifecycleScripts: true,
+      timeoutMs: 15_000,
+      onEvent: (event) => events.push(event),
+    })
+
+    const finalEvent = await waitForTerminalEvent(events, run.runId)
+    assert.equal(finalEvent.type, 'exit')
+    assert.equal(finalEvent.code, 0)
+    assert.equal(
+      await fs.readFile(path.join(root, `${operation}-marker`), 'utf8'),
+      'ran',
+    )
+    await assert.rejects(
+      fs.access(path.join(root, `pre${operation}-marker`)),
+      { code: 'ENOENT' },
+    )
+  }
+  await assert.rejects(
+    fs.access(path.join(root, 'onload-marker')),
+    { code: 'ENOENT' },
+  )
+})
+
+test('reports timeouts and non-zero process exits', async (t) => {
+  const root = await temporaryProject(t)
+  await write(root, 'hang.js', 'setTimeout(() => {}, 5000)')
+  await write(root, 'fail.js', 'process.exitCode = 7')
+
+  const timeoutEvents = []
+  const timedRun = runCommand({
+    command: 'node hang.js',
+    projectRoot: root,
+    cwd: '.',
+    approved: true,
+    timeoutMs: 50,
+    onEvent: (event) => timeoutEvents.push(event),
+  })
+  const timeoutEvent = await waitForTerminalEvent(
+    timeoutEvents,
+    timedRun.runId,
+  )
+  assert.equal(timeoutEvent.type, 'timeout')
+
+  const failureEvents = []
+  const failedRun = runCommand({
+    command: 'node fail.js',
+    projectRoot: root,
+    cwd: '.',
+    approved: true,
+    onEvent: (event) => failureEvents.push(event),
+  })
+  const failureEvent = await waitForTerminalEvent(
+    failureEvents,
+    failedRun.runId,
+  )
+  assert.equal(failureEvent.type, 'exit')
+  assert.equal(failureEvent.code, 7)
 })
 
 test('injects controlled Git hooks and config', async (t) => {

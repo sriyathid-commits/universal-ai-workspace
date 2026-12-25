@@ -91,6 +91,17 @@ const { contextBridge, ipcRenderer } = require('electron')
  * }} TerminalEvent
  */
 
+/**
+ * @typedef {{
+ *   supported: boolean,
+ *   reason?: string,
+ *   operations: {
+ *     build: { available: boolean, script?: 'build', reason?: string },
+ *     test: { available: boolean, script?: 'test', reason?: string }
+ *   }
+ * }} BuildTestAvailability
+ */
+
 const workspaceApi = Object.freeze({
   /**
    * @param {CreateProjectRequest} project
@@ -120,6 +131,24 @@ const workspaceApi = Object.freeze({
    */
   writeProjectFile: (request) =>
     ipcRenderer.invoke('workspace:write-project-file', request),
+  /**
+   * @param {{ projectId: string }} request
+   * @returns {Promise<BuildTestAvailability>}
+   */
+  getBuildTestOperations: (request) =>
+    ipcRenderer.invoke(
+      'workspace:get-build-test-operations',
+      request,
+    ),
+  /**
+   * @param {{ projectId: string, operation: 'build' | 'test' }} request
+   * @returns {Promise<
+   *   { runId: string, cancelled: false } |
+   *   { cancelled: true, reason: 'approval-declined' | 'project-changed' }
+   * >}
+   */
+  runBuildTest: (request) =>
+    ipcRenderer.invoke('workspace:run-build-test', request),
   /**
    * @param {{
    *   runId: string,

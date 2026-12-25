@@ -8,7 +8,7 @@
   "scripts": {
     "storage:build": "npm run build --workspace=@universal-ai/storage",
     "test": "node --test test/*.test.cjs",
-    "lint": "oxlint main.cjs preload.cjs filesystem.cjs ipc-security.cjs project-importer.cjs project-files.cjs terminal-manager.cjs terminal-runner.cjs test",
+    "lint": "oxlint main.cjs preload.cjs filesystem.cjs ipc-security.cjs project-importer.cjs project-files.cjs build-test.cjs terminal-manager.cjs terminal-runner.cjs test",
     "dev": "npm run storage:build && npm run build --workspace=web && electron .",
     "build": "npm run storage:build && npm run build --workspace=web && electron-builder --win nsis"
   },
@@ -33,6 +33,7 @@
       "ipc-security.cjs",
       "project-importer.cjs",
       "project-files.cjs",
+      "build-test.cjs",
       "terminal-manager.cjs",
       "terminal-runner.cjs",
       "package.json",

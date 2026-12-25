@@ -15,6 +15,10 @@ const {
   readProjectFile,
   writeProjectFile,
 } = require('./project-files.cjs')
+const {
+  createBuildTestIpcHandlers,
+  createBuildTestService,
+} = require('./build-test.cjs')
 const { TerminalRunManager } = require('./terminal-manager.cjs')
 const {
   requiresProjectApproval,
@@ -24,6 +28,8 @@ let workspaceStore
 let mainWindow
 let allowedRendererUrl
 let terminalManager
+let buildTestService
+let buildTestIpcHandlers
 
 function projectTypeKey(projectType) {
   const types = {
@@ -264,6 +270,7 @@ async function cancelProjectTerminal(event, projectId) {
   if (typeof projectId !== 'string' || projectId.length === 0) {
     throw new Error('A project ID is required.')
   }
+  buildTestService?.cancelProject(projectId)
   return {
     cancelled: terminalManager.cancelProject(projectId),
   }
@@ -336,6 +343,20 @@ app.whenReady().then(async () => {
         mainWindow.webContents.send('workspace:terminal-event', event)
       },
     })
+    buildTestService = createBuildTestService({
+      projects: workspaceStore.projects,
+      terminalManager,
+      showApproval: (options) =>
+        dialog.showMessageBox(mainWindow, options),
+    })
+    buildTestIpcHandlers = createBuildTestIpcHandlers({
+      authorize: (event) =>
+        assertTrustedIpcSender(event, {
+          mainWebContentsId: mainWindow?.webContents.id,
+          allowedRendererUrl,
+        }),
+      service: buildTestService,
+    })
   } catch (error) {
     console.error('Unable to initialize the workspace database', error)
     dialog.showErrorBox(
@@ -354,6 +375,14 @@ app.whenReady().then(async () => {
     ipcMain.handle('workspace:write-project-file', writeFile)
     ipcMain.handle('workspace:start-terminal-run', startTerminal)
     ipcMain.handle('workspace:cancel-terminal-run', cancelTerminal)
+    ipcMain.handle(
+      'workspace:get-build-test-operations',
+      buildTestIpcHandlers.discover,
+    )
+    ipcMain.handle(
+      'workspace:run-build-test',
+      buildTestIpcHandlers.run,
+    )
     ipcMain.handle(
       'workspace:cancel-project-terminal-runs',
       cancelProjectTerminal,
@@ -375,6 +404,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   try {
+    buildTestService?.cancelAll()
     terminalManager?.stopAll()
     workspaceStore?.close()
   } catch (error) {
