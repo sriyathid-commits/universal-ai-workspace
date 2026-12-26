@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import { buildProjectFiles, type ProjectFile } from './projectScaffolder'
 import { applyAIChatEvent, type ChatMessage } from './aiChatState'
+import AgentOrchestrationPanel from './AgentOrchestrationPanel'
+import type {
+  OrchestrationEvent,
+  OrchestrationRun,
+} from './agentOrchestrationState'
 
 type AIProvider = 'openai' | 'anthropic' | 'gemini' | 'local'
 type AgentRole =
@@ -44,12 +49,12 @@ type Project = {
   status: ProjectStatus
   updatedAt: string
   tasks: string[]
-  rootPath?: string
+  desktopManaged?: boolean
   languages?: string[]
   fileCount?: number
 }
 
-type WorkspaceView = 'workspace' | 'chat' | 'providers'
+type WorkspaceView = 'workspace' | 'chat' | 'agents' | 'providers'
 
 const AI_PROVIDERS: { id: AIProvider; label: string }[] = [
   { id: 'openai', label: 'OpenAI' },
@@ -80,7 +85,6 @@ type ImportedProject = {
   fileCount: number
   truncated: boolean
   warnings: string[]
-  rootPath: string
 }
 
 type ProjectFileEntry = {
@@ -166,7 +170,6 @@ type WorkspaceApi = {
   }) => Promise<{
     canceled: boolean
     projectId?: string
-    rootPath?: string
   }>
   importProject: () => Promise<{
     canceled: boolean
@@ -249,6 +252,27 @@ type WorkspaceApi = {
   }>
   onAIStreamEvent: (
     callback: (event: AIStreamEvent) => void,
+  ) => () => void
+  startOrchestration: (request: {
+    projectId: string
+    userRequest: string
+    provider: AIProvider
+    model: string
+  }) => Promise<{ runId: string }>
+  cancelOrchestration: (runId: string) => Promise<{ cancelled: boolean }>
+  subscribeOrchestration: (runId: string) => Promise<{
+    run: OrchestrationRun
+    events: OrchestrationEvent[]
+  }>
+  unsubscribeOrchestration: (
+    runId: string,
+  ) => Promise<{ unsubscribed: boolean }>
+  getOrchestrationStatus: (runId: string) => Promise<OrchestrationRun>
+  getOrchestrationHistory: (projectId: string) => Promise<{
+    runs: OrchestrationRun[]
+  }>
+  onOrchestrationEvent: (
+    callback: (event: OrchestrationEvent) => void,
   ) => () => void
   onTerminalEvent: (
     callback: (event: TerminalEvent) => void,
@@ -395,9 +419,18 @@ function restoreProjects(): { projects: Project[]; error: string } {
     const stored = window.localStorage.getItem(STORAGE_KEY)
     if (!stored) return { projects: starterProjects, error: '' }
 
-    const parsed = JSON.parse(stored) as Project[]
+    const parsed = JSON.parse(stored) as Array<
+      Project & { rootPath?: string }
+    >
     return {
-      projects: Array.isArray(parsed) ? parsed : starterProjects,
+      projects: Array.isArray(parsed)
+        ? parsed.map(({ rootPath, ...project }) => ({
+            ...project,
+            desktopManaged: Boolean(
+              window.workspaceApi && (project.desktopManaged || rootPath),
+            ),
+          }))
+        : starterProjects,
       error: '',
     }
   } catch (error) {
@@ -886,7 +919,7 @@ function App() {
     operation: BuildTestOperation,
   ): Promise<void> => {
     if (
-      !selectedProject?.rootPath ||
+      !selectedProject?.desktopManaged ||
       !window.workspaceApi ||
       terminalRunIdRef.current ||
       buildTestPendingRef.current ||
@@ -987,7 +1020,11 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (activeView !== 'providers' && activeView !== 'chat') {
+    if (
+      activeView !== 'providers' &&
+      activeView !== 'chat' &&
+      activeView !== 'agents'
+    ) {
       for (const input of Object.values(providerKeyInputRefs.current)) {
         if (input) input.value = ''
       }
@@ -1122,7 +1159,7 @@ function App() {
     let cancelled = false
 
     if (
-      !selectedProject?.rootPath ||
+      !selectedProject?.desktopManaged ||
       !window.workspaceApi
     ) {
       queueMicrotask(() => {
@@ -1170,12 +1207,12 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [selectedProject?.id, selectedProject?.rootPath])
+  }, [selectedProject?.id, selectedProject?.desktopManaged])
 
   useEffect(() => {
     let cancelled = false
 
-    if (!selectedProject?.rootPath || !window.workspaceApi) {
+    if (!selectedProject?.desktopManaged || !window.workspaceApi) {
       queueMicrotask(() => {
         if (cancelled) return
         setBuildTestAvailability(null)
@@ -1215,7 +1252,7 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [selectedProject?.id, selectedProject?.rootPath])
+  }, [selectedProject?.id, selectedProject?.desktopManaged])
 
   useEffect(() => {
     if (!window.workspaceApi) return
@@ -1319,7 +1356,7 @@ function App() {
   const writeBrowserProject = async (
     name: string,
     files: ProjectFile[],
-  ): Promise<string> => {
+  ): Promise<void> => {
     if (!window.showDirectoryPicker) {
       throw new Error(
         'Folder creation is not supported by this browser. Use the Windows desktop app or a Chromium browser.',
@@ -1353,7 +1390,6 @@ function App() {
       await writable.close()
     }
 
-    return projectFolder.name
   }
 
   const createProject = async () => {
@@ -1370,7 +1406,7 @@ function App() {
 
     try {
       const files = buildProjectFiles(framework, name, idea)
-      let rootPath = ''
+      let desktopManaged = false
       let projectId: string = crypto.randomUUID()
 
       if (window.workspaceApi) {
@@ -1386,9 +1422,9 @@ function App() {
           return
         }
         projectId = result.projectId ?? projectId
-        rootPath = result.rootPath ?? ''
+        desktopManaged = true
       } else {
-        rootPath = await writeBrowserProject(name, files)
+        await writeBrowserProject(name, files)
       }
 
       const project: Project = {
@@ -1405,7 +1441,7 @@ function App() {
           'Implement the first feature',
           'Add tests and validation',
         ],
-        rootPath,
+        desktopManaged,
       }
 
       setProjects((current) => [project, ...current])
@@ -1432,7 +1468,7 @@ function App() {
     ) {
       return
     }
-    if (!selectedProject?.rootPath || !window.workspaceApi) return
+    if (!selectedProject?.desktopManaged || !window.workspaceApi) return
 
     setLoadingFile(true)
     setEditorError('')
@@ -1459,7 +1495,7 @@ function App() {
 
   const saveProjectFile = async () => {
     if (
-      !selectedProject?.rootPath ||
+      !selectedProject?.desktopManaged ||
       !selectedFilePath ||
       !window.workspaceApi
     ) {
@@ -1504,7 +1540,7 @@ function App() {
       setTerminalError('Enter a command to run.')
       return
     }
-    if (!selectedProject?.rootPath || !window.workspaceApi) return
+    if (!selectedProject?.desktopManaged || !window.workspaceApi) return
 
     setTerminalOutput('')
     setTerminalError('')
@@ -1614,7 +1650,7 @@ function App() {
           'Recover technical decisions',
           'Create a continuation plan',
         ],
-        rootPath: imported.rootPath,
+        desktopManaged: true,
         languages: imported.languages,
         fileCount: imported.fileCount,
       }
@@ -1675,6 +1711,13 @@ function App() {
             AI chat
           </button>
           <button
+            className={`nav-item ${activeView === 'agents' ? 'active' : ''}`}
+            onClick={() => setActiveView('agents')}
+          >
+            <span aria-hidden="true">◎</span>
+            Agent workflow
+          </button>
+          <button
             className={`nav-item ${activeView === 'providers' ? 'active' : ''}`}
             onClick={() => setActiveView('providers')}
           >
@@ -1698,6 +1741,8 @@ function App() {
                 ? 'Good evening, builder.'
                 : activeView === 'chat'
                   ? 'Project chat'
+                  : activeView === 'agents'
+                    ? 'Agent workflow'
                   : 'AI providers'}
             </h1>
           </div>
@@ -1816,7 +1861,7 @@ function App() {
           </section>
         )}
 
-        {selectedProject?.rootPath && window.workspaceApi && (
+        {selectedProject?.desktopManaged && window.workspaceApi && (
           <section className="editor-panel">
             <div className="editor-heading">
               <div>
@@ -1860,7 +1905,7 @@ function App() {
                 />
               </div>
             </div>
-            {selectedProject?.rootPath && window.workspaceApi && (
+            {selectedProject?.desktopManaged && window.workspaceApi && (
               <section className="terminal-panel">
                 <div className="terminal-heading">
                   <div>
@@ -2040,6 +2085,13 @@ function App() {
           </section>
         )}
           </>
+        ) : activeView === 'agents' ? (
+          <AgentOrchestrationPanel
+            projectId={selectedProject?.desktopManaged ? selectedProject.id : undefined}
+            projectName={selectedProject?.name}
+            providers={providerStatuses}
+            api={window.workspaceApi}
+          />
         ) : activeView === 'providers' ? (
           <section className="provider-settings-page">
             <div className="section-heading">

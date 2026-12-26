@@ -8,6 +8,7 @@ const DEFAULT_OUTPUT_BYTES = 1024 * 1024
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 const MAX_CONTEXT_BYTES = 16 * 1024 * 1024
 const MAX_TOTAL_MESSAGE_BYTES = 8 * 1024 * 1024
+const MAX_SYSTEM_INSTRUCTIONS_BYTES = 16 * 1024
 const MAX_OUTPUT_TOKENS = 64 * 1024
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -65,6 +66,7 @@ function validateRequest(request, provider, supportedModels) {
           'messages',
           'context',
           'options',
+          'systemInstructions',
         ].includes(key),
     )
   ) {
@@ -138,6 +140,15 @@ function validateRequest(request, provider, supportedModels) {
     MAX_CONTEXT_BYTES
   ) {
     throw new Error('The provider project context exceeds the size limit.')
+  }
+  if (
+    request.systemInstructions !== undefined &&
+    (typeof request.systemInstructions !== 'string' ||
+      request.systemInstructions.trim().length === 0 ||
+      Buffer.byteLength(request.systemInstructions, 'utf8') >
+        MAX_SYSTEM_INSTRUCTIONS_BYTES)
+  ) {
+    throw new Error('The provider system instructions are invalid.')
   }
 
   const options = request.options === undefined ? {} : request.options

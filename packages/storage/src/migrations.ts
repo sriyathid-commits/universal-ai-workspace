@@ -129,6 +129,51 @@ export const INITIAL_MIGRATIONS: readonly Migration[] = [
         WHERE root_path IS NOT NULL;
     `,
   },
+  {
+    version: 3,
+    name: 'agent-orchestration-runs',
+    sql: `
+        CREATE TABLE orchestration_runs (
+          run_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          user_request TEXT NOT NULL
+            CHECK (length(CAST(user_request AS BLOB)) <= 1048576),
+          provider TEXT NOT NULL
+            CHECK (provider IN ('openai', 'anthropic', 'gemini', 'local')),
+          model TEXT NOT NULL
+            CHECK (length(model) BETWEEN 1 AND 128),
+          state TEXT NOT NULL
+            CHECK (state IN (
+              'queued', 'planning', 'running', 'reviewing', 'paused',
+              'interrupted', 'completed', 'failed', 'cancelled'
+            )),
+          task_plan_json TEXT NOT NULL
+            CHECK (length(CAST(task_plan_json AS BLOB)) <= 262144),
+          task_states_json TEXT NOT NULL
+            CHECK (length(CAST(task_states_json AS BLOB)) <= 131072),
+          outcomes_json TEXT NOT NULL
+            CHECK (length(CAST(outcomes_json AS BLOB)) <= 786432),
+          checkpoint TEXT NOT NULL
+            CHECK (length(CAST(checkpoint AS BLOB)) <= 8192),
+          final_result_json TEXT
+            CHECK (
+              final_result_json IS NULL OR
+              length(CAST(final_result_json AS BLOB)) <= 1048576
+            ),
+          failure_code TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          completed_at TEXT,
+          FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX idx_orchestration_runs_project_created
+          ON orchestration_runs(project_id, created_at DESC);
+
+        CREATE INDEX idx_orchestration_runs_state
+          ON orchestration_runs(state);
+    `,
+  },
 ]
 
 function ensureMigrationTable(database: DatabaseSync): void {

@@ -33,10 +33,17 @@ const {
   createAIManager,
   createAIIpcHandlers,
 } = require('./ai-manager.cjs')
+const { createAIOrchestrator } = require('./ai-orchestrator.cjs')
+const { createAgentRegistry } = require('./ai-agents/registry.cjs')
 const {
+  containsCredentialLikeContent,
   createAIContextService,
   verifyProjectContextSnapshot,
 } = require('./ai-context.cjs')
+const {
+  createAIOrchestrationIpcHandlers,
+  createAIOrchestrationService,
+} = require('./ai-orchestration-service.cjs')
 const {
   createAISettingsIpcHandlers,
   createAISettingsService,
@@ -61,8 +68,13 @@ let terminalManager
 let buildTestService
 let buildTestIpcHandlers
 let aiManager
+let aiOrchestrator
+let aiOrchestrationService
+let aiOrchestrationIpcHandlers
 let aiIpcHandlers
 let aiSettingsIpcHandlers
+let orchestrationShutdownStarted = false
+let orchestrationShutdownComplete = false
 
 function projectTypeKey(projectType) {
   const types = {
@@ -129,7 +141,7 @@ async function createProject(event, project) {
     throw error
   }
 
-  return { canceled: false, projectId, rootPath }
+  return { canceled: false, projectId }
 }
 
 async function importProject(event) {
@@ -188,7 +200,6 @@ async function importProject(event) {
       fileCount: scanned.fileCount,
       truncated: scanned.truncated,
       warnings: scanned.warnings,
-      rootPath: scanned.rootPath,
       gitStatus: scanned.gitStatus,
       manifestInfo: scanned.manifestInfo,
     },
@@ -408,12 +419,21 @@ app.whenReady().then(async () => {
         getConfigurations: () => workspaceStore.providers.list(),
       }),
     ]
+    const orchestrationContracts = await import(
+      '@universal-ai/project-core/runtime'
+    )
+    const agentRegistry = createAgentRegistry({
+      contracts: orchestrationContracts,
+      verifyProjectContextSnapshot,
+    })
     aiManager = createAIManager({
       store: workspaceStore,
       conversationHistory: workspaceStore.conversationHistory,
       secretStore: aiSecretStore,
       contextService: aiContextService,
       verifyProjectContextSnapshot,
+      contracts: orchestrationContracts,
+      agentRegistry,
       adapters: providerAdapters,
       onEvent: (event, owner) => {
         if (
@@ -426,6 +446,72 @@ app.whenReady().then(async () => {
         }
         owner.send('workspace:ai-event', event)
       },
+    })
+    aiOrchestrator = createAIOrchestrator({
+      contracts: orchestrationContracts,
+      agentRegistry,
+      executeAgent: (request, execution) =>
+        aiManager.executeAgent({
+          request,
+          sourceSnapshot: execution.sourceSnapshot,
+          provider: execution.provider,
+          model: execution.model,
+          signal: execution.signal,
+          ...(execution.handoff ? { handoff: execution.handoff } : {}),
+        }),
+    })
+    aiOrchestrationService = createAIOrchestrationService({
+      store: workspaceStore,
+      contextService: aiContextService,
+      orchestrator: aiOrchestrator,
+      agentRegistry,
+      contracts: orchestrationContracts,
+      containsCredentialLikeContent,
+      canSend: (owner) =>
+        !owner.isDestroyed() &&
+        owner === mainWindow?.webContents &&
+        owner.getURL() === allowedRendererUrl,
+      validateProviderConfiguration: async (provider, model) => {
+        const configurations = await workspaceStore.providers.list()
+        const matching = configurations.filter(
+          (config) => config.provider === provider && config.model === model,
+        )
+        if (matching.length !== 1) return false
+        const adapter = providerAdapters.find(
+          (candidate) => candidate.name === provider,
+        )
+        if (!adapter) return false
+        const configuration = matching[0]
+        try {
+          if (provider === 'local') {
+            if (typeof configuration.baseUrl !== 'string') return false
+            adapter.validateConfiguration({
+              provider,
+              model,
+              baseUrl: configuration.baseUrl,
+            })
+          } else {
+            if (configuration.baseUrl !== undefined) return false
+            adapter.validateConfiguration({ provider, model })
+            if (!aiSecretStore.hasSecret(provider)) return false
+          }
+          return (
+            typeof adapter.listModels !== 'function' ||
+            adapter.listModels().includes(model)
+          )
+        } catch {
+          return false
+        }
+      },
+    })
+    await aiOrchestrationService.recoverInterruptedRuns()
+    aiOrchestrationIpcHandlers = createAIOrchestrationIpcHandlers({
+      authorize: (event) =>
+        assertTrustedIpcSender(event, {
+          mainWebContentsId: mainWindow?.webContents.id,
+          allowedRendererUrl,
+        }),
+      service: aiOrchestrationService,
     })
     aiIpcHandlers = createAIIpcHandlers({
       authorize: (event) =>
@@ -486,6 +572,30 @@ app.whenReady().then(async () => {
     )
     ipcMain.handle('workspace:get-ai-conversation-history', aiIpcHandlers.history)
     ipcMain.handle(
+      'workspace:start-orchestration',
+      aiOrchestrationIpcHandlers.start,
+    )
+    ipcMain.handle(
+      'workspace:cancel-orchestration',
+      aiOrchestrationIpcHandlers.cancel,
+    )
+    ipcMain.handle(
+      'workspace:subscribe-orchestration',
+      aiOrchestrationIpcHandlers.subscribe,
+    )
+    ipcMain.handle(
+      'workspace:unsubscribe-orchestration',
+      aiOrchestrationIpcHandlers.unsubscribe,
+    )
+    ipcMain.handle(
+      'workspace:get-orchestration-status',
+      aiOrchestrationIpcHandlers.status,
+    )
+    ipcMain.handle(
+      'workspace:get-orchestration-history',
+      aiOrchestrationIpcHandlers.history,
+    )
+    ipcMain.handle(
       'workspace:get-ai-provider-settings',
       aiSettingsIpcHandlers.getStatus,
     )
@@ -524,8 +634,26 @@ app.whenReady().then(async () => {
   }
 })
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (aiOrchestrationService && !orchestrationShutdownComplete) {
+    event.preventDefault()
+    if (orchestrationShutdownStarted) return
+    orchestrationShutdownStarted = true
+    void aiOrchestrationService.shutdown().then(
+      () => {
+        orchestrationShutdownComplete = true
+        app.quit()
+      },
+      (error) => {
+        console.error('Unable to persist cancelled orchestration runs', error)
+        orchestrationShutdownComplete = true
+        app.quit()
+      },
+    )
+    return
+  }
   try {
+    aiOrchestrator?.dispose()
     aiManager?.dispose()
     buildTestService?.cancelAll()
     terminalManager?.stopAll()

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./runtime": "./dist/index.js",
     "./types": "./src/types.ts",
     "./repositories": "./src/repositories.ts"
   },

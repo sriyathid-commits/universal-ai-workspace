@@ -220,7 +220,10 @@ function createAnthropicAdapter(options = {}) {
       model: request.model,
       max_tokens: request.options?.maxOutputTokens ?? 4096,
       stream: true,
-      system: TRUSTED_SYSTEM_INSTRUCTIONS,
+      system:
+        request.systemInstructions === undefined
+          ? TRUSTED_SYSTEM_INSTRUCTIONS
+          : `${TRUSTED_SYSTEM_INSTRUCTIONS}\n${request.systemInstructions}`,
       messages,
     }
     if (request.options?.temperature !== undefined) {

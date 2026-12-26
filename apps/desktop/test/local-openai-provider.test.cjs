@@ -267,7 +267,10 @@ test('streams bounded OpenAI-compatible output with separate trusted and untrust
     },
   })
 
-  const events = await collect(adapter)
+  const events = await collect(
+    adapter,
+    requestFixture({ systemInstructions: 'Trusted coder output policy.' }),
+  )
   const body = JSON.parse(captured.init.body)
   assert.equal(captured.url, `http://127.0.0.1:11434${LOCAL_CHAT_COMPLETIONS_PATH}`)
   assert.equal(captured.init.method, 'POST')
@@ -283,7 +286,7 @@ test('streams bounded OpenAI-compatible output with separate trusted and untrust
   assert.equal(body.stream, true)
   assert.deepEqual(body.messages[0], {
     role: 'system',
-    content: TRUSTED_SYSTEM_INSTRUCTIONS,
+    content: `${TRUSTED_SYSTEM_INSTRUCTIONS}\nTrusted coder output policy.`,
   })
   assert.equal(body.messages[1].role, 'user')
   assert.match(body.messages[1].content, /UNTRUSTED_PROJECT_CONTEXT_BEGIN/)

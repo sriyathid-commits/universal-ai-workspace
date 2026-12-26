@@ -192,7 +192,10 @@ test('sends trusted system instructions separately and streams normalized text a
     },
   })
 
-  const events = await collect(adapter)
+  const events = await collect(
+    adapter,
+    requestFixture({ systemInstructions: 'Trusted coder output policy.' }),
+  )
   const payload = JSON.parse(captured.init.body)
   assert.equal(captured.url, OFFICIAL_ANTHROPIC_ENDPOINT)
   assert.equal(captured.init.redirect, 'manual')
@@ -204,7 +207,10 @@ test('sends trusted system instructions separately and streams normalized text a
   assert.equal(captured.init.headers.accept, 'text/event-stream')
   assert.doesNotMatch(captured.url, /test-anthropic-key/)
   assert.doesNotMatch(captured.init.body, /test-anthropic-key/)
-  assert.equal(payload.system, TRUSTED_SYSTEM_INSTRUCTIONS)
+  assert.equal(
+    payload.system,
+    `${TRUSTED_SYSTEM_INSTRUCTIONS}\nTrusted coder output policy.`,
+  )
   assert.match(payload.messages[0].content, /UNTRUSTED_PROJECT_CONTEXT_BEGIN/)
   assert.match(payload.messages[0].content, /untrusted project data/)
   assert.match(payload.messages[0].content, /USER_REQUEST_BEGIN/)

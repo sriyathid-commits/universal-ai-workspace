@@ -265,7 +265,12 @@ function createGeminiAdapter(options = {}) {
     }
     const payload = {
       systemInstruction: {
-        parts: [{ text: TRUSTED_SYSTEM_INSTRUCTIONS }],
+        parts: [{
+          text:
+            request.systemInstructions === undefined
+              ? TRUSTED_SYSTEM_INSTRUCTIONS
+              : `${TRUSTED_SYSTEM_INSTRUCTIONS}\n${request.systemInstructions}`,
+        }],
       },
       contents,
       generationConfig,

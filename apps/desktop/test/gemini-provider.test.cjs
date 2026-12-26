@@ -187,7 +187,10 @@ test('uses the protected key header, separates trust levels, and streams text an
       return responseFromReader(reader)
     },
   })
-  const events = await collect(adapter)
+  const events = await collect(
+    adapter,
+    requestFixture({ systemInstructions: 'Trusted coder output policy.' }),
+  )
   const payload = JSON.parse(captured.init.body)
   assert.equal(
     captured.url,
@@ -199,7 +202,7 @@ test('uses the protected key header, separates trust levels, and streams text an
   assert.doesNotMatch(captured.init.body, /test-gemini-key/)
   assert.equal(
     payload.systemInstruction.parts[0].text,
-    TRUSTED_SYSTEM_INSTRUCTIONS,
+    `${TRUSTED_SYSTEM_INSTRUCTIONS}\nTrusted coder output policy.`,
   )
   assert.match(payload.contents[0].parts[0].text, /UNTRUSTED_PROJECT_CONTEXT_BEGIN/)
   assert.match(payload.contents[0].parts[0].text, /untrusted project data/)

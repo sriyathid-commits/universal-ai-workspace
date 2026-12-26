@@ -22,6 +22,7 @@ import {
   rowToAgentTask,
   rowToConversation,
   rowToMemory,
+  rowToOrchestrationRun,
   rowToProject,
   rowToProjectSetting,
   rowToProjectTask,
@@ -30,9 +31,78 @@ import {
 import type {
   ConversationHistoryEntry,
   ConversationHistoryRepository,
+  OrchestrationRunRecord,
+  OrchestrationRunRepository,
   ProjectSetting,
   ProjectSettingsRepository,
 } from './types.js'
+
+function orchestrationRunValues(run: OrchestrationRunRecord) {
+  return [
+    run.runId,
+    run.projectId,
+    run.userRequest,
+    run.provider,
+    run.model,
+    run.state,
+    run.taskPlanJson,
+    run.taskStatesJson,
+    run.outcomesJson,
+    run.checkpoint,
+    run.finalResultJson ?? null,
+    run.failureCode ?? null,
+    run.createdAt,
+    run.updatedAt,
+    run.completedAt ?? null,
+  ]
+}
+
+function insertConversationOnce(
+  database: DatabaseSync,
+  entry: ConversationHistoryEntry,
+): void {
+  const existing = database
+    .prepare(
+      `SELECT project_id, role, content, provider, model, source,
+              created_at, updated_at
+       FROM conversation_history
+       WHERE id = ?`,
+    )
+    .get(entry.id)
+  if (existing) {
+    const matches =
+      existing.project_id === entry.projectId &&
+      existing.role === entry.role &&
+      existing.content === entry.content &&
+      existing.provider === (entry.provider ?? null) &&
+      existing.model === (entry.model ?? null) &&
+      existing.source === (entry.source ?? null) &&
+      existing.created_at === entry.createdAt &&
+      existing.updated_at === entry.updatedAt
+    if (!matches) {
+      throw new Error('The orchestration conversation entry conflicts with an existing entry.')
+    }
+    return
+  }
+  database
+    .prepare(
+      `INSERT INTO conversation_history(
+         id, project_id, role, content, provider, model, source,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      entry.id,
+      entry.projectId,
+      entry.role,
+      entry.content,
+      entry.provider ?? null,
+      entry.model ?? null,
+      entry.source ?? null,
+      entry.createdAt,
+      entry.updatedAt,
+    )
+}
 
 function requireChanged(changes: number | bigint, entity: string): void {
   if (Number(changes) !== 1) {
@@ -618,6 +688,154 @@ export class SqliteConversationHistoryRepository
   }
 }
 
+export class SqliteOrchestrationRunRepository
+  implements OrchestrationRunRepository
+{
+  constructor(private readonly database: DatabaseSync) {}
+
+  create(
+    run: OrchestrationRunRecord,
+    requestEntry: ConversationHistoryEntry,
+  ): Promise<void> {
+    try {
+      if (
+        requestEntry.projectId !== run.projectId ||
+        requestEntry.role !== 'user' ||
+        requestEntry.content !== run.userRequest
+      ) {
+        throw new Error('The orchestration request conversation entry is invalid.')
+      }
+      withTransaction(this.database, () => {
+        this.database
+          .prepare(
+            `INSERT INTO orchestration_runs(
+               run_id, project_id, user_request, provider, model, state,
+               task_plan_json, task_states_json, outcomes_json, checkpoint,
+               final_result_json, failure_code, created_at, updated_at,
+               completed_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(...orchestrationRunValues(run))
+        insertConversationOnce(this.database, requestEntry)
+      })
+      return Promise.resolve()
+    } catch (error) {
+      return Promise.reject(wrapStorageError('create orchestration run', error))
+    }
+  }
+
+  update(
+    run: OrchestrationRunRecord,
+    finalEntry?: ConversationHistoryEntry,
+  ): Promise<void> {
+    try {
+      if (
+        (run.state === 'completed') !== (finalEntry !== undefined) ||
+        (finalEntry !== undefined &&
+          (finalEntry.projectId !== run.projectId ||
+            finalEntry.role !== 'assistant'))
+      ) {
+        throw new Error('The orchestration completion entry is invalid.')
+      }
+      withTransaction(this.database, () => {
+        const result = this.database
+          .prepare(
+            `UPDATE orchestration_runs
+             SET state = ?, task_plan_json = ?, task_states_json = ?,
+                 outcomes_json = ?, checkpoint = ?, final_result_json = ?,
+                 failure_code = ?, updated_at = ?, completed_at = ?
+             WHERE run_id = ? AND project_id = ?`,
+          )
+          .run(
+            run.state,
+            run.taskPlanJson,
+            run.taskStatesJson,
+            run.outcomesJson,
+            run.checkpoint,
+            run.finalResultJson ?? null,
+            run.failureCode ?? null,
+            run.updatedAt,
+            run.completedAt ?? null,
+            run.runId,
+            run.projectId,
+          )
+        requireChanged(result.changes, 'Orchestration run')
+        if (finalEntry) insertConversationOnce(this.database, finalEntry)
+      })
+      return Promise.resolve()
+    } catch (error) {
+      return Promise.reject(wrapStorageError('update orchestration run', error))
+    }
+  }
+
+  getById(runId: string): Promise<OrchestrationRunRecord | undefined> {
+    try {
+      const row = this.database
+        .prepare(
+          `SELECT run_id, project_id, user_request, provider, model, state,
+                  task_plan_json, task_states_json, outcomes_json, checkpoint,
+                  final_result_json, failure_code, created_at, updated_at,
+                  completed_at
+           FROM orchestration_runs
+           WHERE run_id = ?`,
+        )
+        .get(runId)
+      return Promise.resolve(row ? rowToOrchestrationRun(row) : undefined)
+    } catch (error) {
+      return Promise.reject(wrapStorageError('retrieve orchestration run', error))
+    }
+  }
+
+  listByProject(
+    projectId: string,
+    limit = 50,
+  ): Promise<OrchestrationRunRecord[]> {
+    try {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        throw new Error('Orchestration history limit is invalid.')
+      }
+      const rows = this.database
+        .prepare(
+          `SELECT run_id, project_id, user_request, provider, model, state,
+                  task_plan_json, task_states_json, outcomes_json, checkpoint,
+                  final_result_json, failure_code, created_at, updated_at,
+                  completed_at
+           FROM orchestration_runs
+           WHERE project_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+        )
+        .all(projectId, limit)
+      return Promise.resolve(rows.map(rowToOrchestrationRun))
+    } catch (error) {
+      return Promise.reject(
+        wrapStorageError('list project orchestration runs', error),
+      )
+    }
+  }
+
+  listActive(): Promise<OrchestrationRunRecord[]> {
+    try {
+      const rows = this.database
+        .prepare(
+          `SELECT run_id, project_id, user_request, provider, model, state,
+                  task_plan_json, task_states_json, outcomes_json, checkpoint,
+                  final_result_json, failure_code, created_at, updated_at,
+                  completed_at
+           FROM orchestration_runs
+           WHERE state IN ('queued', 'planning', 'running', 'reviewing', 'paused')
+           ORDER BY created_at`,
+        )
+        .all()
+      return Promise.resolve(rows.map(rowToOrchestrationRun))
+    } catch (error) {
+      return Promise.reject(
+        wrapStorageError('list active orchestration runs', error),
+      )
+    }
+  }
+}
+
 export class SqliteWorkspaceStore implements WorkspaceStore {
   readonly projects: ProjectRepository
   readonly tasks: ProjectTaskRepository
@@ -626,6 +844,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   readonly providers: ProviderRepository
   readonly settings: ProjectSettingsRepository
   readonly conversationHistory: ConversationHistoryRepository
+  readonly orchestrationRuns: OrchestrationRunRepository
 
   constructor(
     private readonly database: DatabaseSync,
@@ -639,6 +858,8 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     this.settings = new SqliteProjectSettingsRepository(database)
     this.conversationHistory =
       new SqliteConversationHistoryRepository(database)
+    this.orchestrationRuns =
+      new SqliteOrchestrationRunRepository(database)
   }
 
   get isOpen(): boolean {

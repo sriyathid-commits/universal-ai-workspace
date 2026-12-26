@@ -20,8 +20,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 /**
  * @typedef {{
  *   canceled: boolean,
- *   projectId?: string,
- *   rootPath?: string
+ *   projectId?: string
  * }} CreateProjectResult
  */
 
@@ -40,7 +39,6 @@ const { contextBridge, ipcRenderer } = require('electron')
  *     fileCount: number,
  *     truncated: boolean,
  *     warnings: string[],
- *     rootPath: string
  *     gitStatus: 'repository-directory' | 'repository-file' | 'not-repository',
  *     manifestInfo: {
  *       names: string[],
@@ -144,6 +142,34 @@ const { contextBridge, ipcRenderer } = require('electron')
  *     statusCode?: number
  *   }
  * }} AIStreamEvent
+ */
+
+/**
+ * @typedef {{
+ *   runId: string,
+ *   projectId: string,
+ *   userRequest: string,
+ *   provider: string,
+ *   model: string,
+ *   state: string,
+ *   taskPlan: object[],
+ *   taskStates: object[],
+ *   outcomes: object[],
+ *   finalResult?: object,
+ *   failureCode?: string,
+ *   createdAt: string,
+ *   updatedAt: string,
+ *   completedAt?: string
+ * }} OrchestrationRun
+ */
+
+/**
+ * @typedef {{
+ *   type: string,
+ *   runId: string,
+ *   sequence: number,
+ *   [key: string]: unknown
+ * }} OrchestrationEvent
  */
 
 function validateAIRequest(request) {
@@ -371,6 +397,68 @@ const workspaceApi = Object.freeze({
     ipcRenderer.on('workspace:ai-event', listener)
     return () =>
       ipcRenderer.removeListener('workspace:ai-event', listener)
+  },
+  startOrchestration: (request) => {
+    validateExactObject(request, [
+      'projectId',
+      'userRequest',
+      'provider',
+      'model',
+    ])
+    if (
+      typeof request.projectId !== 'string' ||
+      typeof request.userRequest !== 'string' ||
+      typeof request.model !== 'string'
+    ) {
+      throw new TypeError('The orchestration request is invalid.')
+    }
+    validateProvider(request.provider)
+    return ipcRenderer.invoke('workspace:start-orchestration', request)
+  },
+  cancelOrchestration: (runId) => {
+    if (typeof runId !== 'string' || runId.length === 0) {
+      throw new TypeError('The orchestration run ID is invalid.')
+    }
+    return ipcRenderer.invoke('workspace:cancel-orchestration', { runId })
+  },
+  subscribeOrchestration: (runId) => {
+    if (typeof runId !== 'string' || runId.length === 0) {
+      throw new TypeError('The orchestration run ID is invalid.')
+    }
+    return ipcRenderer.invoke('workspace:subscribe-orchestration', { runId })
+  },
+  unsubscribeOrchestration: (runId) => {
+    if (typeof runId !== 'string' || runId.length === 0) {
+      throw new TypeError('The orchestration run ID is invalid.')
+    }
+    return ipcRenderer.invoke('workspace:unsubscribe-orchestration', { runId })
+  },
+  getOrchestrationStatus: (runId) => {
+    if (typeof runId !== 'string' || runId.length === 0) {
+      throw new TypeError('The orchestration run ID is invalid.')
+    }
+    return ipcRenderer.invoke('workspace:get-orchestration-status', { runId })
+  },
+  getOrchestrationHistory: (projectId) => {
+    if (typeof projectId !== 'string' || projectId.trim().length === 0) {
+      throw new TypeError('The orchestration project ID is invalid.')
+    }
+    return ipcRenderer.invoke('workspace:get-orchestration-history', {
+      projectId,
+    })
+  },
+  onOrchestrationEvent: (callback) => {
+    if (typeof callback !== 'function') {
+      throw new TypeError('An orchestration event callback is required.')
+    }
+    const listener = (_event, orchestrationEvent) =>
+      callback(orchestrationEvent)
+    ipcRenderer.on('workspace:orchestration-event', listener)
+    return () =>
+      ipcRenderer.removeListener(
+        'workspace:orchestration-event',
+        listener,
+      )
   },
 })
 

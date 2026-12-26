@@ -7,12 +7,13 @@
   "main": "main.cjs",
   "scripts": {
     "storage:build": "npm run build --workspace=@universal-ai/storage",
-    "test": "node --test test/*.test.cjs",
-    "lint": "oxlint main.cjs preload.cjs filesystem.cjs ipc-security.cjs project-importer.cjs project-files.cjs ai-secret-store.cjs ai-context.cjs ai-manager.cjs ai-settings.cjs ai-providers/provider-sse.cjs ai-providers/openai.cjs ai-providers/anthropic.cjs ai-providers/gemini.cjs ai-providers/local-openai.cjs build-test.cjs terminal-manager.cjs terminal-runner.cjs test",
-    "dev": "npm run storage:build && npm run build --workspace=web && electron .",
-    "build": "npm run storage:build && npm run build --workspace=web && electron-builder --win nsis"
+    "test": "npm run build --workspace=@universal-ai/project-core && node --test test/*.test.cjs",
+    "lint": "oxlint main.cjs preload.cjs filesystem.cjs ipc-security.cjs project-importer.cjs project-files.cjs ai-secret-store.cjs ai-context.cjs ai-manager.cjs ai-settings.cjs ai-orchestrator.cjs ai-orchestration-service.cjs ai-agents/registry.cjs ai-providers/provider-sse.cjs ai-providers/openai.cjs ai-providers/anthropic.cjs ai-providers/gemini.cjs ai-providers/local-openai.cjs build-test.cjs terminal-manager.cjs terminal-runner.cjs test",
+    "dev": "npm run build --workspace=@universal-ai/project-core && npm run storage:build && npm run build --workspace=web && electron .",
+    "build": "npm run build --workspace=@universal-ai/project-core && npm run storage:build && npm run build --workspace=web && electron-builder --win nsis"
   },
   "dependencies": {
+    "@universal-ai/project-core": "0.1.0",
     "@universal-ai/storage": "0.1.0",
     "undici": "6.29.2"
   },
@@ -38,6 +39,9 @@
       "ai-context.cjs",
       "ai-manager.cjs",
       "ai-settings.cjs",
+      "ai-orchestrator.cjs",
+      "ai-orchestration-service.cjs",
+      "ai-agents/registry.cjs",
       "ai-providers/openai.cjs",
       "ai-providers/provider-sse.cjs",
       "ai-providers/anthropic.cjs",
@@ -48,6 +52,7 @@
       "terminal-runner.cjs",
       "package.json",
       "node_modules/@universal-ai/storage/**",
+      "node_modules/@universal-ai/project-core/**",
       "node_modules/undici/**"
     ],
     "extraResources": [

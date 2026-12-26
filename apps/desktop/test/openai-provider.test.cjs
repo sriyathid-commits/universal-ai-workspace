@@ -220,7 +220,11 @@ test('streams output, usage and completion', async () => {
     },
   })
 
-  const events = await collect(adapter, requestFixture(), new AbortController().signal)
+  const events = await collect(
+    adapter,
+    requestFixture({ systemInstructions: 'Trusted coder output policy.' }),
+    new AbortController().signal,
+  )
 
   assert.equal(captured.url, OFFICIAL_OPENAI_ENDPOINT)
   assert.equal(captured.init.method, 'POST')
@@ -231,6 +235,10 @@ test('streams output, usage and completion', async () => {
   )
   assert.equal(typeof captured.init.body, 'string')
   assert.doesNotMatch(captured.init.body, /test-api-key/)
+  assert.match(
+    JSON.parse(captured.init.body).messages[0].content,
+    /Trusted coder output policy\./,
+  )
   assert.equal(events[0].type, 'start')
   assert.equal(events[1].type, 'delta')
   assert.equal(events[1].text, 'Hel')

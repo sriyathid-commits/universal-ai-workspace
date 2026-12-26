@@ -35,7 +35,7 @@ function projectFixture(id = 'project-1') {
 test('initializes the database and runs migrations', (t) => {
   const store = openSqliteWorkspaceStore(temporaryDatabase(t))
   assert.equal(store.isOpen, true)
-  assert.equal(store.schemaVersion, 2)
+  assert.equal(store.schemaVersion, 3)
   store.close()
   assert.equal(store.isOpen, false)
 })
@@ -130,7 +130,7 @@ test('migrates an existing v1 database to project metadata', async (t) => {
   raw.close()
 
   const second = openSqliteWorkspaceStore(databasePath)
-  assert.equal(second.schemaVersion, 2)
+  assert.equal(second.schemaVersion, 3)
   assert.deepEqual(
     await second.projects.getById('project-1'),
     projectFixture(),
@@ -313,6 +313,139 @@ test('persists conversation history', async (t) => {
   store.close()
 })
 
+test('persists orchestration runs and their final conversation entry atomically', async (t) => {
+  const store = openSqliteWorkspaceStore(temporaryDatabase(t))
+  const project = projectFixture()
+  await store.projects.create(project)
+  const now = '2026-12-24T00:00:00.000Z'
+  const run = {
+    runId: '123e4567-e89b-42d3-a456-426614174000',
+    projectId: project.id,
+    userRequest: 'Prepare a project proposal.',
+    provider: 'openai',
+    model: 'gpt-test',
+    state: 'running',
+    taskPlanJson: '[]',
+    taskStatesJson: '[]',
+    outcomesJson: '[]',
+    checkpoint: '{"version":1}',
+    createdAt: now,
+    updatedAt: now,
+  }
+  const requestEntry = {
+    id: `${run.runId}-request`,
+    projectId: project.id,
+    role: 'user',
+    content: run.userRequest,
+    provider: run.provider,
+    model: run.model,
+    source: 'orchestration',
+    createdAt: now,
+    updatedAt: now,
+  }
+  await store.orchestrationRuns.create(run, requestEntry)
+  assert.deepEqual(await store.orchestrationRuns.getById(run.runId), run)
+  assert.equal((await store.orchestrationRuns.listActive()).length, 1)
+
+  const finalEntry = {
+    id: `${run.runId}-final`,
+    projectId: project.id,
+    role: 'assistant',
+    content: 'Proposal completed.',
+    provider: run.provider,
+    model: run.model,
+    source: 'orchestration',
+    createdAt: now,
+    updatedAt: now,
+  }
+  const completed = {
+    ...run,
+    state: 'completed',
+    finalResultJson: '{"state":"completed"}',
+    updatedAt: now,
+    completedAt: now,
+  }
+  await store.orchestrationRuns.update(completed, finalEntry)
+  await store.orchestrationRuns.update(completed, finalEntry)
+  assert.equal(
+    store.conversationHistory.listByProject(project.id).length,
+    2,
+  )
+  assert.equal(
+    (await store.orchestrationRuns.getById(run.runId)).state,
+    'completed',
+  )
+  await assert.rejects(
+    store.orchestrationRuns.create(
+      {
+        ...run,
+        runId: '123e4567-e89b-42d3-a456-426614174002',
+        checkpoint: 'x'.repeat(8193),
+      },
+      {
+        ...requestEntry,
+        id: '123e4567-e89b-42d3-a456-426614174002-request',
+      },
+    ),
+  )
+  store.close()
+})
+
+test('rolls back a completed run update when the final conversation entry conflicts', async (t) => {
+  const store = openSqliteWorkspaceStore(temporaryDatabase(t))
+  const project = projectFixture()
+  await store.projects.create(project)
+  const now = '2026-12-24T00:00:00.000Z'
+  const run = {
+    runId: '123e4567-e89b-42d3-a456-426614174001',
+    projectId: project.id,
+    userRequest: 'Prepare a project proposal.',
+    provider: 'openai',
+    model: 'gpt-test',
+    state: 'running',
+    taskPlanJson: '[]',
+    taskStatesJson: '[]',
+    outcomesJson: '[]',
+    checkpoint: '{"version":1}',
+    createdAt: now,
+    updatedAt: now,
+  }
+  await store.orchestrationRuns.create(run, {
+    id: `${run.runId}-request`,
+    projectId: project.id,
+    role: 'user',
+    content: run.userRequest,
+    createdAt: now,
+    updatedAt: now,
+  })
+  store.conversationHistory.create({
+    id: `${run.runId}-final`,
+    projectId: project.id,
+    role: 'assistant',
+    content: 'Conflicting result.',
+    createdAt: now,
+    updatedAt: now,
+  })
+  await assert.rejects(
+    store.orchestrationRuns.update(
+      { ...run, state: 'completed', updatedAt: now, completedAt: now },
+      {
+        id: `${run.runId}-final`,
+        projectId: project.id,
+        role: 'assistant',
+        content: 'Expected result.',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ),
+  )
+  assert.equal(
+    (await store.orchestrationRuns.getById(run.runId)).state,
+    'running',
+  )
+  store.close()
+})
+
 test('enforces foreign keys and cascades project deletion', async (t) => {
   const store = openSqliteWorkspaceStore(temporaryDatabase(t))
   const project = projectFixture()
@@ -389,7 +522,7 @@ test('rolls back a failed migration', (t) => {
   )
 
   const reopened = openSqliteWorkspaceStore(databasePath)
-  assert.equal(reopened.schemaVersion, 2)
+  assert.equal(reopened.schemaVersion, 3)
   reopened.close()
 })
 

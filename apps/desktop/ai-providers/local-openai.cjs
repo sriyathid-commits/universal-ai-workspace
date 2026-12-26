@@ -197,7 +197,10 @@ function buildRequestPayload(request) {
   const messages = [
     {
       role: 'system',
-      content: TRUSTED_SYSTEM_INSTRUCTIONS,
+      content:
+        request.systemInstructions === undefined
+          ? TRUSTED_SYSTEM_INSTRUCTIONS
+          : `${TRUSTED_SYSTEM_INSTRUCTIONS}\n${request.systemInstructions}`,
     },
     {
       role: 'user',

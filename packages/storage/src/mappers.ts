@@ -20,6 +20,8 @@ import { StorageError } from './errors.js'
 import type {
   ConversationHistoryEntry,
   ConversationRole,
+  OrchestrationRunRecord,
+  PersistedOrchestrationState,
   ProjectSetting,
 } from './types.js'
 
@@ -197,6 +199,22 @@ function isConversationRole(value: string): value is ConversationRole {
   )
 }
 
+function isOrchestrationState(
+  value: string,
+): value is PersistedOrchestrationState {
+  return (
+    value === 'queued' ||
+    value === 'planning' ||
+    value === 'running' ||
+    value === 'reviewing' ||
+    value === 'paused' ||
+    value === 'interrupted' ||
+    value === 'completed' ||
+    value === 'failed' ||
+    value === 'cancelled'
+  )
+}
+
 export function rowToProject(row: SqliteRow): Project {
   const status = requiredString(row, 'status')
   const projectType = requiredString(row, 'project_type')
@@ -349,5 +367,35 @@ export function rowToConversation(
     ...(source === undefined ? {} : { source }),
     createdAt: requiredString(row, 'created_at'),
     updatedAt: requiredString(row, 'updated_at'),
+  }
+}
+
+export function rowToOrchestrationRun(
+  row: SqliteRow,
+): OrchestrationRunRecord {
+  const state = requiredString(row, 'state')
+  if (!isOrchestrationState(state)) {
+    throw new StorageError('Invalid orchestration run state.')
+  }
+  const finalResultJson = optionalString(row, 'final_result_json')
+  const failureCode = optionalString(row, 'failure_code')
+  const completedAt = optionalString(row, 'completed_at')
+
+  return {
+    runId: requiredString(row, 'run_id'),
+    projectId: requiredString(row, 'project_id'),
+    userRequest: requiredString(row, 'user_request'),
+    provider: requiredString(row, 'provider'),
+    model: requiredString(row, 'model'),
+    state,
+    taskPlanJson: requiredString(row, 'task_plan_json'),
+    taskStatesJson: requiredString(row, 'task_states_json'),
+    outcomesJson: requiredString(row, 'outcomes_json'),
+    checkpoint: requiredString(row, 'checkpoint'),
+    ...(finalResultJson === undefined ? {} : { finalResultJson }),
+    ...(failureCode === undefined ? {} : { failureCode }),
+    createdAt: requiredString(row, 'created_at'),
+    updatedAt: requiredString(row, 'updated_at'),
+    ...(completedAt === undefined ? {} : { completedAt }),
   }
 }

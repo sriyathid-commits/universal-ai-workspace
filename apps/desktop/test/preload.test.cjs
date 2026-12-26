@@ -4,7 +4,7 @@ const Module = require('node:module')
 const path = require('node:path')
 const test = require('node:test')
 
-test('exposes narrow AI IPC methods and disposes event listeners', async () => {
+test('exposes narrow AI and orchestration IPC methods and disposes listeners', async () => {
   const ipcRenderer = new EventEmitter()
   const invocations = []
   ipcRenderer.invoke = async (channel, payload) => {
@@ -65,6 +65,15 @@ test('exposes narrow AI IPC methods and disposes event listeners', async () => {
   assert.equal(typeof exposedApi.saveAILocalProvider, 'function')
   assert.equal(typeof exposedApi.testAIProviderConnection, 'function')
   assert.equal(typeof exposedApi.getAIConversationHistory, 'function')
+  assert.equal(typeof exposedApi.startOrchestration, 'function')
+  assert.equal(typeof exposedApi.cancelOrchestration, 'function')
+  assert.equal(typeof exposedApi.subscribeOrchestration, 'function')
+  assert.equal(typeof exposedApi.unsubscribeOrchestration, 'function')
+  assert.equal(typeof exposedApi.getOrchestrationStatus, 'function')
+  assert.equal(typeof exposedApi.getOrchestrationHistory, 'function')
+  assert.equal(typeof exposedApi.onOrchestrationEvent, 'function')
+  assert.equal('executeAgent' in exposedApi, false)
+  assert.equal('orchestrator' in exposedApi, false)
   assert.equal('send' in exposedApi, false)
   assert.throws(
     () =>
@@ -90,6 +99,27 @@ test('exposes narrow AI IPC methods and disposes event listeners', async () => {
     channel: 'workspace:start-ai-request',
     payload: request,
   })
+  const orchestrationRequest = {
+    projectId: 'project-1',
+    userRequest: 'Prepare a bounded proposal.',
+    provider: 'openai',
+    model: 'gpt-4o-mini',
+  }
+  assert.deepEqual(
+    await exposedApi.startOrchestration(orchestrationRequest),
+    {
+      channel: 'workspace:start-orchestration',
+      payload: orchestrationRequest,
+    },
+  )
+  assert.throws(
+    () =>
+      exposedApi.startOrchestration({
+        ...orchestrationRequest,
+        contextSnapshot: { projectRoot: 'not-allowed' },
+      }),
+    /settings request is invalid/,
+  )
   const syntheticKey = 'test-key-never-returned'
   assert.deepEqual(
     await exposedApi.saveAIProviderKey({
@@ -135,4 +165,19 @@ test('exposes narrow AI IPC methods and disposes event listeners', async () => {
   assert.equal(ipcRenderer.listenerCount('workspace:ai-event'), 1)
   dispose()
   assert.equal(ipcRenderer.listenerCount('workspace:ai-event'), 0)
+
+  let orchestrationEvent
+  const disposeOrchestration = exposedApi.onOrchestrationEvent((value) => {
+    orchestrationEvent = value
+  })
+  const progressEvent = {
+    type: 'run.state',
+    runId: '123e4567-e89b-42d3-a456-426614174000',
+    sequence: 1,
+  }
+  ipcRenderer.emit('workspace:orchestration-event', {}, progressEvent)
+  assert.equal(orchestrationEvent, progressEvent)
+  assert.equal(ipcRenderer.listenerCount('workspace:orchestration-event'), 1)
+  disposeOrchestration()
+  assert.equal(ipcRenderer.listenerCount('workspace:orchestration-event'), 0)
 })
